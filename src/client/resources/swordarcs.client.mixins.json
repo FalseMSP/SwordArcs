@@ -1,0 +1,15 @@
+{
+	"required": true,
+	"package": "com.redsmods.swordarcs.client.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"client": [
+		"MouseDragMixin",
+		"PlayerSwingMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	},
+	"overwrites": {
+		"requireAnnotations": true
+	}
+}
