@@ -20,12 +20,19 @@
 		],
 		"client": [
 			"com.redsmods.swordarcs.client.SwordArcsClient"
+		],
+		"modmenu": [
+			"com.redsmods.swordarcs.client.ModMenuIntegration"
 		]
 	},
 	"mixins": [
 		"swordarcs.mixins.json",
 		{
 			"config": "swordarcs.client.mixins.json",
+			"environment": "client"
+		},
+		{
+			"config": "swordarcs.ik.mixins.json",
 			"environment": "client"
 		}
 	],
@@ -36,6 +43,7 @@
 		"fabric-api": "*"
 	},
 	"suggests": {
-		"iris": "*"
+		"iris": "*",
+		"modmenu": "*"
 	}
 }

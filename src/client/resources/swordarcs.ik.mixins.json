@@ -1,0 +1,20 @@
+{
+  "required": true,
+  "package": "com.redsmods.swordarcs.client.ik.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "LivingEntityRenderMixin",
+    "ModelFeatureRenderMixin",
+    "ModelPartAccessor",
+    "FirstPersonHandsMixin",
+    "FirstPersonBodyMixin",
+    "ModelRenderToBufferMixin",
+    "LivingEntitySubmitMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

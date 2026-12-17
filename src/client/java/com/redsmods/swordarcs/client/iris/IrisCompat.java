@@ -59,7 +59,6 @@ public final class IrisCompat {
         }
     }
 
-
     public static void setStrategy(Strategy value) {
         strategy = value == null ? Strategy.AUTO : value;
     }

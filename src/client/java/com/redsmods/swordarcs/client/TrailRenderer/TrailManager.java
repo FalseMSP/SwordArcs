@@ -7,8 +7,8 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.rendertype.RenderType;   // VERIFY package
-import net.minecraft.client.renderer.rendertype.RenderTypes;  // VERIFY package
+import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 
@@ -46,7 +46,7 @@ public final class TrailManager {
     private static final double TICK_SECONDS = 1.0 / 20.0;
     private static boolean initialised;
 
-    private static Supplier<RenderType> renderType = RenderTypes::debugQuads; // VERIFY
+    private static Supplier<RenderType> renderType = RenderTypes::debugQuads;
 
     private TrailManager() {}
 
@@ -96,8 +96,6 @@ public final class TrailManager {
         BINDINGS.removeIf(b -> b.trail == trail);
     }
 
-    // ------------------------------------------------------------------ tick
-
     private static void tick() {
         for (Iterator<Binding> it = BINDINGS.iterator(); it.hasNext(); ) {
             Binding b = it.next();
@@ -114,12 +112,9 @@ public final class TrailManager {
         }
     }
 
-    // ---------------------------------------------------------------- submit
-
     private static void collect(LevelRenderContext ctx) {
         if (BINDINGS.isEmpty()) return;
 
-        // Iris' shadow pass re-runs parts of level rendering with a different camera to build the shadow map.
         if (IrisCompat.isRenderingShadowPass()) return;
 
         float partial = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);

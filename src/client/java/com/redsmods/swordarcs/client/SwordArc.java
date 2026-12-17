@@ -5,6 +5,8 @@ import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.redsmods.swordarcs.client.TrailRenderer.TrailManager;
 import com.redsmods.swordarcs.client.TrailRenderer.TrailRenderer;
+import com.redsmods.swordarcs.client.ik.IKTrackingManager;
+import com.redsmods.swordarcs.client.ik.SwordTrailFollow;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
@@ -32,7 +34,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-
 public final class SwordArc {
     // experimental variant modification
     public static double SENSITIVITY_LOWER = 1.0;
@@ -40,10 +41,18 @@ public final class SwordArc {
     // attack ALL mobs in arc vs first
     public static boolean ARC_DAMAGE_ALL = false;
 
-    public static double ARC_LIFETIME = 0.3;
+    public static double ARC_LIFETIME = 0.35;
     public static float ARC_WIDTH = 0.04f;
     public static int ARC_COLOR = 0xFFFF0000;
     public static double MIN_VERTEX_DISTANCE = 0.03;
+
+    public static boolean FOLLOW_ENABLED = true;
+    public static double FOLLOW_BLOCKS_BEHIND = 0.35;
+
+    public static float MAX_ARC_OFFSET_YAW = 90.0f;
+    public static float MAX_ARC_OFFSET_PITCH = 70.0f;
+
+    private static SwordTrailFollow.FollowBinding follow;
 
     private static final double MAX_ARC_SECONDS = 60.0;
 
@@ -67,28 +76,42 @@ public final class SwordArc {
         if (initialised) return;
         initialised = true;
         TrailManager.init();
+        IKTrackingManager.init();
+        SwordTrailFollow.init();
 
         trail = new TrailRenderer()
                 .time(ARC_LIFETIME)
                 .minVertexDistance(MIN_VERTEX_DISTANCE)
-                .width(ARC_WIDTH, ARC_WIDTH)
-                .colors(ARC_COLOR, ARC_COLOR)
-                .alignment(TrailRenderer.Alignment.VIEW) // billboarded: reads as a line from any angle
-                .autodestruct(false);                    // one persistent binding; strokes self-clean via lifetime
+
+                .widthCurve(TrailRenderer.Curve.of(
+                        0f, ARC_WIDTH, 0.55f, ARC_WIDTH * 0.8f, 1f, ARC_WIDTH * 0.12f))
+                .colors(0xFFFFFFFF, (ARC_COLOR & 0x00FFFFFF) | 0x55000000)
+                .alignment(TrailRenderer.Alignment.VIEW)
+                .autodestruct(false);
 
         arcStyle = makeArcStyle();
         TrailManager.bindFrameDriven(trail, SwordArc::anchor, arcStyle);
-        ClientTickEvents.END_CLIENT_TICK.register(client -> updateArcState());
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            ensureArmFollow(client);
+            updateArcState();
+        });
         ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register((client, level) -> {
             dragging = false;
             pressConsumed = false;
             damagedThisArc.clear();
             lastStrokeHead = null;
+            follow = null;
             trail.time(ARC_LIFETIME);
             trail.clear();
             TrailManager.unbind(trail);
             TrailManager.bindFrameDriven(trail, SwordArc::anchor, arcStyle);
         });
+    }
+
+    private static void ensureArmFollow(Minecraft client) {
+        if (!FOLLOW_ENABLED || follow != null || client.player == null) return;
+        follow = SwordTrailFollow.followLocalPlayerTrail(trail, FOLLOW_BLOCKS_BEHIND);
+        SwordArcsClient.LOGGER.info("[SwordArc] arm-follow wired to the arc trail (blade tip chases the arc head)");
     }
 
     public static void beforeTurn(double rawDX, double rawDY) {
@@ -159,7 +182,11 @@ public final class SwordArc {
         if (!dragging || !initialised) return null;
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.player.isRemoved()) return null;
-        Vec3 direction = viewVector(arcPitch, arcYaw);
+
+        float yawOff = Mth.wrapDegrees(arcYaw - mc.player.getYRot());
+        yawOff = Mth.clamp(yawOff, -MAX_ARC_OFFSET_YAW, MAX_ARC_OFFSET_YAW);
+        float pitchOff = Mth.clamp(arcPitch - mc.player.getXRot(), -MAX_ARC_OFFSET_PITCH, MAX_ARC_OFFSET_PITCH);
+        Vec3 direction = viewVector(mc.player.getXRot() + pitchOff, mc.player.getYRot() + yawOff);
         double reach = mc.player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE);
         Vec3 head = mc.player.getEyePosition(partialTick).add(direction.scale(reach));
         scanStroke(mc, head);
@@ -176,12 +203,11 @@ public final class SwordArc {
                 Math.cos(yaw) * horizontal);
     }
 
-    // attack call
     private static void scanStroke(Minecraft mc, Vec3 head) {
         Vec3 from = lastStrokeHead;
         lastStrokeHead = head;
         if (from == null || from.distanceToSqr(head) < 1.0e-8) return;
-        if (!ARC_DAMAGE_ALL && firstHitDone) return; // FIRST mode: one mob per drag
+        if (!ARC_DAMAGE_ALL && firstHitDone) return;
         if (mc.player.isSpectator()) return;
 
         Level level = mc.level;
@@ -190,7 +216,6 @@ public final class SwordArc {
         final Vec3 eye = mc.player.getEyePosition();
         final double arcLen = from.distanceTo(head);
 
-        // Broad phase must include the eye, since we now sweep the triangle eye -> from -> head
         AABB sweepBox = new AABB(eye, from).minmax(new AABB(eye, head)).inflate(1.0);
 
         record Slice(double t, Entity target) {}
@@ -201,8 +226,6 @@ public final class SwordArc {
                         && !damagedThisArc.contains(e.getId()))) {
             AABB box = entity.getBoundingBox();
 
-            // Fan density: spacing along the arc <= half the entity's narrowest horizontal width.
-            // Rays diverge from the eye, so spacing at the entity is never larger than at the arc.
             double minWidth = Math.max(0.1, Math.min(box.getXsize(), box.getZsize()));
             int samples = Math.min(64, Math.max(1, (int) Math.ceil(arcLen / (minWidth * 0.5))));
 
@@ -211,16 +234,15 @@ public final class SwordArc {
             for (int i = 0; i <= samples; i++) {
                 double t = (double) i / samples;
                 Vec3 target = from.lerp(head, t);
-                Optional<Vec3> entry = box.clip(eye, target); // ray from player to a point on the arc
+                Optional<Vec3> entry = box.clip(eye, target);
                 if (entry.isPresent()) {
                     hitT = t;
                     hitPoint = entry.get();
-                    break; // earliest point along the stroke that reaches this entity
+                    break;
                 }
             }
             if (hitPoint == null) continue;
 
-            // vanilla-faithful line of sight: the eyes must see the hit point
             BlockHitResult wall = level.clip(new ClipContext(eye, hitPoint,
                     ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
             if (wall.getType() != HitResult.Type.MISS) continue;
@@ -239,7 +261,6 @@ public final class SwordArc {
         }
     }
 
-    // standard vanilla attack helper
     private static void damage(Minecraft mc, Entity target) {
         if (mc.gameMode == null) return;
         damagedThisArc.add(target.getId());
@@ -248,7 +269,6 @@ public final class SwordArc {
                 mc.player.getItemInHand(InteractionHand.MAIN_HAND).getAttackAnimation(), false);
     }
 
-    // renderer
     private static TrailManager.Style makeArcStyle() {
         try {
             RenderPipeline pipeline = RenderPipelines.register(
@@ -267,9 +287,27 @@ public final class SwordArc {
         }
     }
 
-    // debug helpers
     public static TrailRenderer trail() {
         return trail;
+    }
+
+    public static SwordTrailFollow.FollowBinding follow() {
+        return follow;
+    }
+
+    public static void setArmFollow(boolean enabled) {
+        FOLLOW_ENABLED = enabled;
+        if (!enabled && follow != null) {
+            SwordTrailFollow.unbind(follow);
+            follow = null;
+        }
+    }
+
+    public static void setTrailColor(int argb) {
+        ARC_COLOR = argb;
+        if (trail != null) {
+            trail.colors(0xFFFFFFFF, (ARC_COLOR & 0x00FFFFFF) | 0x55000000);
+        }
     }
 
     public static boolean isDragging() {

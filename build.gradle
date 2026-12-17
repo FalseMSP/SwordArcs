@@ -9,13 +9,7 @@ repositories {
 	// Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
 	// See https://docs.gradle.org/current/userguide/declaring_repositories.html
 	// for more information about repositories.
-
-	// Iris compatibility is reflection-based (com.redsmods.swordarcs.client.iris.IrisCompat),
-	// so no Iris repository is required to build. If you ever want compile-time access to
-	// the stable Iris API (net.irisshaders.iris.api.v0), uncomment these:
-	//
-	// maven { url = 'https://api.modrinth.com/maven' }            // maven.modrinth:iris:<version>
-	// maven { url = 'https://maven.irisshaders.net/repository/' } // net.irisshaders:iris:<version>
+	maven { url = "https://maven.terraformersmc.com/releases/" }
 }
 
 loom {
@@ -36,6 +30,7 @@ dependencies {
 
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+	implementation "com.terraformersmc:modmenu:21.0.3"
 
 	// Optional: compile-time Iris API. Runtime compatibility works without it
 	// (IrisCompat resolves everything reflectively), this only gives IDE type

@@ -94,11 +94,9 @@ public final class TrailRenderer {
         }
     }
 
-    // ------------------------------------------------------------------ State
-
     private static final class Point {
         final double x, y, z, birth;
-        final boolean breakBefore; // do not connect to the previous point
+        final boolean breakBefore;
         Point(double x, double y, double z, double birth, boolean breakBefore) {
             this.x = x; this.y = y; this.z = z; this.birth = birth; this.breakBefore = breakBefore;
         }
@@ -123,19 +121,17 @@ public final class TrailRenderer {
     private double textureTileLength = 1.0;
     private double facingX = 0, facingY = 1, facingZ = 0;
 
-    private double teleportDistance = 32.0; // <=0 disables
+    private double teleportDistance = 32.0;
     private int maxPoints = 1024;
-    private boolean doubleSided = false; // enable only if your RenderType culls back faces
+    private boolean doubleSided = false;
 
-    // Lightning stuff for experimental stuff (might make this a node based setup / blender geo node integration)
-    private double jitterAmplitude = 0;   // blocks, sideways displacement
-    private double jitterHz = 30;         // how often the zig-zag re-rolls
-    private double uvScroll = 0;          // u units per second added to the u coordinate
+    private double jitterAmplitude = 0;
+    private double jitterHz = 30;
+    private double uvScroll = 0;
 
-    // Scratch buffers
     private double[] px = new double[64], py = new double[64], pz = new double[64];
     private float[] pa = new float[64];
-    private double[] pb = new double[64]; // birth times
+    private double[] pb = new double[64];
 
     public TrailRenderer time(double seconds) { this.time = Math.max(1e-3, seconds); return this; }
     public TrailRenderer minVertexDistance(double blocks) { this.minVertexDistance = Math.max(0, blocks); return this; }
@@ -165,7 +161,6 @@ public final class TrailRenderer {
         return this;
     }
 
-    // newest -> oldest
     public TrailRenderer width(float start, float end) {
         this.widthMultiplier = 1f;
         this.widthCurve = Curve.linear(start, end);
@@ -190,6 +185,40 @@ public final class TrailRenderer {
 
     public boolean isDestroyed() { return destroyed; }
     public int getPointCount() { return points.size(); }
+
+    public boolean hasLiveTip() { return hasTip && emitting && !destroyed; }
+
+    public double tipX() { return tipX; }
+    public double tipY() { return tipY; }
+    public double tipZ() { return tipZ; }
+
+    public double pointX(int index) { return points.get(index).x; }
+    public double pointY(int index) { return points.get(index).y; }
+    public double pointZ(int index) { return points.get(index).z; }
+
+    public boolean pointAlongTrail(double blocksBack, double[] out) {
+        if (destroyed || points.isEmpty()) return false;
+        boolean liveTip = hasLiveTip();
+        double cx = liveTip ? tipX : points.get(points.size() - 1).x;
+        double cy = liveTip ? tipY : points.get(points.size() - 1).y;
+        double cz = liveTip ? tipZ : points.get(points.size() - 1).z;
+        double remain = Math.max(0.0, blocksBack);
+        if (liveTip && remain <= 1e-9) { out[0] = cx; out[1] = cy; out[2] = cz; return true; }
+        for (int i = points.size() - 1; i >= 0; i--) {
+            Point p = points.get(i);
+            double dx = cx - p.x, dy = cy - p.y, dz = cz - p.z;
+            double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (d >= remain && d > 1e-9) {
+                double k = remain / d;
+                out[0] = cx - dx * k; out[1] = cy - dy * k; out[2] = cz - dz * k;
+                return true;
+            }
+            remain -= d;
+            cx = p.x; cy = p.y; cz = p.z;
+        }
+        out[0] = points.get(0).x; out[1] = points.get(0).y; out[2] = points.get(0).z;
+        return false;
+    }
 
     public void clear() {
         points.clear();
@@ -253,7 +282,6 @@ public final class TrailRenderer {
     public int build(double camX, double camY, double camZ, VertexSink sink) {
         if (destroyed || points.isEmpty()) return 0;
 
-        // Gather live points (+ tip) into scratch arrays, oldest -> newest.
         int n = points.size();
         boolean useTip = hasTip && emitting;
         if (useTip) {
@@ -288,16 +316,15 @@ public final class TrailRenderer {
         int count = e - s + 1;
         if (count < 2) return 0;
 
-        // Per-vertex left/right offsets and cumulative length.
         double[] lx = new double[count], ly = new double[count], lz = new double[count];
-        double[] ox = new double[count], oy = new double[count], oz = new double[count]; // jitter offsets
+        double[] ox = new double[count], oy = new double[count], oz = new double[count];
         double[] cum = new double[count];
         for (int k = 0; k < count; k++) {
             int i = s + k;
             int a = Math.max(s, i - 1), b = Math.min(e, i + 1);
             double tx = px[b] - px[a], ty = py[b] - py[a], tz = pz[b] - pz[a];
 
-            double rx, ry, rz; // reference vector the side axis is perpendicular to
+            double rx, ry, rz;
             if (alignment == Alignment.VIEW) {
                 rx = px[i] - cx; ry = py[i] - cy; rz = pz[i] - cz;
             } else {
@@ -305,7 +332,7 @@ public final class TrailRenderer {
             }
             double sx = ty * rz - tz * ry, sy = tz * rx - tx * rz, sz = tx * ry - ty * rx;
             double sl = Math.sqrt(sx * sx + sy * sy + sz * sz);
-            if (sl < 1e-9) { // degenerate: tangent parallel to reference
+            if (sl < 1e-9) {
                 sx = 0; sy = 1; sz = 0;
                 sl = 1;
                 if (Math.abs(tx) < 1e-9 && Math.abs(tz) < 1e-9) { sx = 1; sy = 0; }
@@ -354,12 +381,11 @@ public final class TrailRenderer {
             float dx = (float) (px[i1] + ox[k + 1] + lx[k + 1] - cx), dy = (float) (py[i1] + oy[k + 1] + ly[k + 1] - cy), dz = (float) (pz[i1] + oz[k + 1] + lz[k + 1] - cz);
             float ex = (float) (px[i1] + ox[k + 1] - lx[k + 1] - cx), ey = (float) (py[i1] + oy[k + 1] - ly[k + 1] - cy), ez = (float) (pz[i1] + oz[k + 1] - lz[k + 1] - cz);
 
-            // Front face
             sink.vertex(ax, ay, az, u0, 0f, c0);
             sink.vertex(bx, by, bz, u0, 1f, c0);
             sink.vertex(dx, dy, dz, u1, 1f, c1);
             sink.vertex(ex, ey, ez, u1, 0f, c1);
-            if (doubleSided) { // Back face (reverse winding)
+            if (doubleSided) {
                 sink.vertex(ex, ey, ez, u1, 0f, c1);
                 sink.vertex(dx, dy, dz, u1, 1f, c1);
                 sink.vertex(bx, by, bz, u0, 1f, c0);
