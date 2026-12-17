@@ -6,6 +6,7 @@ import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.redsmods.swordarcs.client.TrailRenderer.TrailManager;
 import com.redsmods.swordarcs.client.TrailRenderer.TrailRenderer;
 import com.redsmods.swordarcs.client.ik.IKTrackingManager;
+import com.redsmods.swordarcs.client.ik.IKVec3;
 import com.redsmods.swordarcs.client.ik.SwordTrailFollow;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -14,11 +15,14 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.resources.Identifier;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
@@ -48,6 +52,11 @@ public final class SwordArc {
 
     public static boolean FOLLOW_ENABLED = true;
     public static double FOLLOW_BLOCKS_BEHIND = 0.35;
+
+    public static double SPEAR_TIP_BLOCKS = 2.0;
+    public static double TRIDENT_TIP_BLOCKS = 1.5;
+    public static double SPEAR_TIP_UNITS = 38.0;
+    public static double TRIDENT_TIP_UNITS = 30.0;
 
     public static float MAX_ARC_OFFSET_YAW = 90.0f;
     public static float MAX_ARC_OFFSET_PITCH = 70.0f;
@@ -93,6 +102,7 @@ public final class SwordArc {
         TrailManager.bindFrameDriven(trail, SwordArc::anchor, arcStyle);
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             ensureArmFollow(client);
+            updateFollowWeapon(client);
             updateArcState();
         });
         ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register((client, level) -> {
@@ -187,10 +197,24 @@ public final class SwordArc {
         yawOff = Mth.clamp(yawOff, -MAX_ARC_OFFSET_YAW, MAX_ARC_OFFSET_YAW);
         float pitchOff = Mth.clamp(arcPitch - mc.player.getXRot(), -MAX_ARC_OFFSET_PITCH, MAX_ARC_OFFSET_PITCH);
         Vec3 direction = viewVector(mc.player.getXRot() + pitchOff, mc.player.getYRot() + yawOff);
-        double reach = mc.player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE);
-        Vec3 head = mc.player.getEyePosition(partialTick).add(direction.scale(reach));
-        scanStroke(mc, head);
-        return head;
+        Vec3 eye = mc.player.getEyePosition(partialTick);
+        scanStroke(mc, eye.add(direction.scale(mc.player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE))));
+        return eye.add(direction.scale(tipDistance(mc)));
+    }
+
+    private static double tipDistance(Minecraft mc) {
+        ItemStack stack = mc.player.getMainHandItem();
+        if (stack.is(ItemTags.SPEARS)) return SPEAR_TIP_BLOCKS;
+        if (stack.is(Items.TRIDENT)) return TRIDENT_TIP_BLOCKS;
+        return mc.player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE);
+    }
+
+    private static void updateFollowWeapon(Minecraft client) {
+        if (follow == null || client.player == null) return;
+        ItemStack stack = client.player.getMainHandItem();
+        if (stack.is(ItemTags.SPEARS)) follow.tipOffset(IKVec3.of(0, SPEAR_TIP_UNITS, 0));
+        else if (stack.is(Items.TRIDENT)) follow.tipOffset(IKVec3.of(0, TRIDENT_TIP_UNITS, 0));
+        else follow.tipOffset(IKVec3.of(0, 22, 0));
     }
 
     private static Vec3 viewVector(float pitchDeg, float yawDeg) {
