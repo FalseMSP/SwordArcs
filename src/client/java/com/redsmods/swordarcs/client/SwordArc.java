@@ -71,6 +71,10 @@ public final class SwordArc {
     public static float MAX_ARC_OFFSET_YAW = 90.0f;
     public static float MAX_ARC_OFFSET_PITCH = 70.0f;
 
+    // Multiplayer: remote sword trails (server relay required to see others')
+    private static boolean remoteTrailsEnabled = true;
+    private static int remoteTrailColor = 0xFF38D9FF;
+
     private static SwordTrailFollow.FollowBinding follow;
     private static SwordTrailFollow.FollowBinding offhand;
 
@@ -581,5 +585,28 @@ public final class SwordArc {
     /** Trail style used by the replay renderer in FlashbackCompat. */
     public static TrailManager.Style arcStyleForCompat() {
         return arcStyle;
+    }
+
+    // ------------------------------------------------- multiplayer trails ---
+
+    /** True when remote trails should be sent and rendered. */
+    public static boolean remoteTrailsEnabled() {
+        return remoteTrailsEnabled;
+    }
+
+    public static void setRemoteTrailsEnabled(boolean enabled) {
+        remoteTrailsEnabled = enabled;
+        if (!enabled) {
+            com.redsmods.swordarcs.client.net.RemoteArcRenderer.clearAll();
+        }
+    }
+
+    /** Colour of other players' trails (they render in their owner's hue locally). */
+    public static int remoteTrailColor() {
+        return remoteTrailColor;
+    }
+
+    public static void setRemoteTrailColor(int argb) {
+        remoteTrailColor = argb;
     }
 }

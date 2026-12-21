@@ -21,6 +21,24 @@ loom {
 			sourceSet sourceSets.client
 		}
 	}
+
+	runs {
+		// Two dev clients for local multiplayer testing of the arc-trace
+		// relay. Vanilla derives the offline UUID from --username and the
+		// session is accepted by offline-mode servers, so a pinned username
+		// is all each client needs for a distinct, stable login.
+		client {
+			programArg "--username"
+			programArg "PlayerOne"
+		}
+		client2 {
+			client()
+			name "Minecraft Client 2"
+			runDir "run2"
+			programArg "--username"
+			programArg "PlayerTwo"
+		}
+	}
 }
 
 dependencies {

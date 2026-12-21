@@ -60,8 +60,29 @@ public class SwordArcsConfigScreen extends Screen {
             colorBox.setValue(String.format("%06X", c.trailColor & 0xFFFFFF));
         }).bounds(rightX, top + 52, w, h).build());
 
+        addRenderableWidget(Button.builder(toggleLabel(c.remoteTrails, "Remote trails"), b -> {
+            c.remoteTrails = !c.remoteTrails;
+            ((Button) b).setMessage(toggleLabel(c.remoteTrails, "Remote trails"));
+            changed();
+        }).bounds(leftX, top + 78, w, h).build());
+
+        EditBox remoteColorBox = new EditBox(this.font, rightX, top + 78, 100, h,
+                Component.literal("Remote trail color"));
+        remoteColorBox.setMaxLength(8);
+        remoteColorBox.setValue(String.format("%06X", c.remoteTrailColor & 0xFFFFFF));
+        addRenderableWidget(remoteColorBox);
+
+        addRenderableWidget(Button.builder(Component.literal("Set remote color"), b -> {
+            Integer v = parseColor(remoteColorBox.getValue().trim());
+            if (v != null) {
+                c.remoteTrailColor = v;
+                changed();
+            }
+            remoteColorBox.setValue(String.format("%06X", c.remoteTrailColor & 0xFFFFFF));
+        }).bounds(rightX, top + 104, w, h).build());
+
         addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
-                .bounds(this.width / 2 - w / 2, top + 84, w, h).build());
+                .bounds(this.width / 2 - w / 2, top + 130, w, h).build());
     }
 
     private void changed() {

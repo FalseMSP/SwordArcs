@@ -1,6 +1,8 @@
 package com.redsmods.swordarcs;
 
+import com.redsmods.swordarcs.server.ArcTraceRelay;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 
 import net.minecraft.resources.Identifier;
 
@@ -14,8 +16,12 @@ public class SwordArcs implements ModInitializer {
 
 	@Override
 	public void onInitialize() {
+		ArcTraceRelay.init();
 
-		LOGGER.info("Hello Fabric world!");
+		ServerPlayConnectionEvents.DISCONNECT.register((listener, server) ->
+				ArcTraceRelay.forget(listener.player.getUUID()));
+
+		LOGGER.info("[SwordArcs] server relay initialised");
 	}
 
 	public static Identifier id(String path) {

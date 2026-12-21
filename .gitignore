@@ -30,7 +30,9 @@ bin/
 
 # fabric
 
-run/
+run/*
+run2/
+!run/server.properties
 
 # java
 

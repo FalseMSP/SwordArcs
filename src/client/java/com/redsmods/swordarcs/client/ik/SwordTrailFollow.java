@@ -92,6 +92,9 @@ public final class SwordTrailFollow {
 
     public static void setDebug(boolean enabled) { debug = enabled; }
 
+    /** Current debug-logging switch (shared by the remote-arc net classes). */
+    public static boolean debug() { return debug; }
+
     private static volatile boolean debugTargetMarkers = true;
     private static volatile boolean debugSolvedMarkers = true;
 

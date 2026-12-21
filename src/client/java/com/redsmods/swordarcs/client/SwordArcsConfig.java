@@ -14,6 +14,8 @@ public final class SwordArcsConfig {
     public boolean debugLogging = false;
     public boolean armFollowAnimation = true;
     public int trailColor = 0xFFFF0000;
+    public boolean remoteTrails = true;
+    public int remoteTrailColor = 0xFF38D9FF;
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static SwordArcsConfig instance = new SwordArcsConfig();
@@ -60,5 +62,7 @@ public final class SwordArcsConfig {
         SwordTrailFollow.setDebug(c.debugLogging);
         SwordArc.setArmFollow(c.armFollowAnimation);
         SwordArc.setTrailColor(c.trailColor);
+        SwordArc.setRemoteTrailsEnabled(c.remoteTrails);
+        SwordArc.setRemoteTrailColor(c.remoteTrailColor);
     }
 }
