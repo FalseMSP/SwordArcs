@@ -19,6 +19,7 @@ import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.Items;
@@ -53,17 +54,27 @@ public final class SwordArc {
     public static boolean FOLLOW_ENABLED = true;
     public static double FOLLOW_BLOCKS_BEHIND = 0.35;
 
-    public static double SPEAR_TIP_BLOCKS = 2.0;
-    public static double TRIDENT_TIP_BLOCKS = 1.5;
-    public static double SPEAR_TIP_UNITS = 38.0;
-    public static double TRIDENT_TIP_UNITS = 30.0;
+    public static double SPEAR_LEVER_BLOCKS = 2.375;
+    public static double TRIDENT_LEVER_BLOCKS = 1.875;
+
+    public static double POLE_TIP_GUARD_BLOCKS = 1.9;
+    public static double POLE_TIP_DROP = 0.15;
+    public static double POLE_ARM_EXTEND = 0.55;
+    public static double OFFHAND_GRIP_FRACTION = 0.45;
+    public static double OFFHAND_ARM_EXTEND = 0.35;
+    public static double THRUST_OUT_SECONDS = 0.12;
+    public static double THRUST_BACK_SECONDS = 0.22;
+    public static double THRUST_COOLDOWN_SECONDS = 0.25;
+    public static double THRUST_STEP_BLOCKS = 0.2;
+    public static double TIP_HIT_TOLERANCE = 0.15;
 
     public static float MAX_ARC_OFFSET_YAW = 90.0f;
     public static float MAX_ARC_OFFSET_PITCH = 70.0f;
 
     private static SwordTrailFollow.FollowBinding follow;
+    private static SwordTrailFollow.FollowBinding offhand;
 
-    private static final double MAX_ARC_SECONDS = 60.0;
+    public static final double MAX_ARC_SECONDS = 60.0;
 
     private static boolean initialised;
     private static boolean dragging;
@@ -78,6 +89,14 @@ public final class SwordArc {
     private static boolean firstHitDone;
     private static Vec3 lastStrokeHead;
     private static boolean pressConsumed;
+
+    private static boolean poleGuard;
+    private static boolean thrustActive;
+    private static boolean thrustHitDone;
+    private static long thrustStartNanos;
+    private static long thrustEndNanos;
+    private static double thrustPeak;
+    private static Vec3 lastThrustTip;
 
     private SwordArc() {}
 
@@ -104,13 +123,20 @@ public final class SwordArc {
             ensureArmFollow(client);
             updateFollowWeapon(client);
             updateArcState();
+            tickThrust(client);
         });
         ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register((client, level) -> {
             dragging = false;
+            poleGuard = false;
+            thrustActive = false;
             pressConsumed = false;
             damagedThisArc.clear();
             lastStrokeHead = null;
             follow = null;
+            if (offhand != null) {
+                SwordTrailFollow.unbind(offhand);
+                offhand = null;
+            }
             trail.time(ARC_LIFETIME);
             trail.clear();
             TrailManager.unbind(trail);
@@ -141,6 +167,24 @@ public final class SwordArc {
                 && mc.isWindowActive()
                 && mc.mouseHandler.isMouseGrabbed()
                 && mc.options.keyAttack.isDown();
+        if (com.redsmods.swordarcs.client.flashback.FlashbackCompat.replayGatesInput()) {
+            // A Flashback replay is open: the mouse belongs to the editor camera,
+            // not to a player — live arcs must not start and fake entities must
+            // not be attacked by the viewer's clicks.
+            if (dragging) {
+                dragging = false;
+                endArc();
+            }
+            poleGuard = false;
+            thrustActive = false;
+            return;
+        }
+        if (mc.player != null && isPoleWeapon(mc.player.getMainHandItem())) {
+            poleGuard = now;
+            if (!now) pressConsumed = false;
+            return;
+        }
+        poleGuard = false;
         if (!now) pressConsumed = false;
         if (now == dragging) return;
         if (now) {
@@ -189,9 +233,18 @@ public final class SwordArc {
     }
 
     private static Vec3 anchor(float partialTick) {
-        if (!dragging || !initialised) return null;
+        return computeAnchor(partialTick);
+    }
+
+    private static Vec3 computeAnchor(float partialTick) {
+        if (!initialised) return null;
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.player.isRemoved()) return null;
+        if (isPoleWeapon(mc.player.getMainHandItem())) {
+            if (!isPolePose()) return null;
+            return poleTipTarget(partialTick);
+        }
+        if (!dragging) return null;
 
         float yawOff = Mth.wrapDegrees(arcYaw - mc.player.getYRot());
         yawOff = Mth.clamp(yawOff, -MAX_ARC_OFFSET_YAW, MAX_ARC_OFFSET_YAW);
@@ -199,22 +252,196 @@ public final class SwordArc {
         Vec3 direction = viewVector(mc.player.getXRot() + pitchOff, mc.player.getYRot() + yawOff);
         Vec3 eye = mc.player.getEyePosition(partialTick);
         scanStroke(mc, eye.add(direction.scale(mc.player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE))));
-        return eye.add(direction.scale(tipDistance(mc)));
+        return eye.add(direction.scale(mc.player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE)));
     }
 
-    private static double tipDistance(Minecraft mc) {
-        ItemStack stack = mc.player.getMainHandItem();
-        if (stack.is(ItemTags.SPEARS)) return SPEAR_TIP_BLOCKS;
-        if (stack.is(Items.TRIDENT)) return TRIDENT_TIP_BLOCKS;
-        return mc.player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE);
+    public static boolean isPoleWeapon(ItemStack stack) {
+        return stack != null && !stack.isEmpty()
+                && (stack.is(ItemTags.SPEARS) || stack.is(Items.TRIDENT));
+    }
+
+    public static boolean isPolePose() {
+        return poleGuard || thrustActive;
+    }
+
+    public static boolean tryBeginThrust() {
+        Minecraft mc = Minecraft.getInstance();
+        if (!initialised || mc.player == null || mc.level == null) return false;
+        if (com.redsmods.swordarcs.client.flashback.FlashbackCompat.replayGatesInput()) return false;
+        if (!isPoleWeapon(mc.player.getMainHandItem())) return false;
+        long now = System.nanoTime();
+        if (thrustActive && (now - thrustStartNanos) / 1.0e9 < THRUST_OUT_SECONDS) return true;
+        if (now - thrustEndNanos < (long) (THRUST_COOLDOWN_SECONDS * 1.0e9)) return true;
+
+        Vec3 eye = mc.player.getEyePosition(1.0f);
+        Vec3 dir = viewVector(mc.player.getXRot(), mc.player.getYRot());
+        double reach = mc.player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE);
+        Vec3 origin = eye.add(dir.scale(POLE_TIP_GUARD_BLOCKS)).add(0.0, -POLE_TIP_DROP, 0.0);
+        double travel = Math.max(0.25, reach - POLE_TIP_GUARD_BLOCKS);
+        BlockHitResult wall = mc.level.clip(new ClipContext(origin, origin.add(dir.scale(travel)),
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
+        thrustPeak = POLE_TIP_GUARD_BLOCKS + (wall.getType() == HitResult.Type.MISS
+                ? travel
+                : Math.max(0.25, Math.sqrt(origin.distanceToSqr(wall.getLocation())) - 0.1));
+
+        thrustStartNanos = now;
+        thrustActive = true;
+        thrustHitDone = false;
+        // The stab is the hit: the damage sweep follows the full forward motion
+        // of the IK target, seeded just in front of the face, so anything the
+        // stab passes through — including point-blank targets — is struck,
+        // not only the band beyond the guard tip.
+        lastThrustTip = eye.add(dir.scale(0.35));
+        damagedThisArc.clear();
+        trail.time(MAX_ARC_SECONDS);
+        trail.setEmitting(true);
+        trail.breakTrail();
+        return true;
+    }
+
+    /** IK target: the spear TIP rides the crosshair ray; the held item extends from the hand toward it. */
+    private static Vec3 poleTipTarget(float partialTick) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || !isPolePose()) return null;
+        Vec3 eye = mc.player.getEyePosition(partialTick);
+        Vec3 dir = viewVector(mc.player.getXRot(), mc.player.getYRot());
+        double dist = POLE_TIP_GUARD_BLOCKS + (thrustActive
+                ? thrustExtendAt((System.nanoTime() - thrustStartNanos) / 1.0e9)
+                : 0.0);
+        return eye.add(dir.scale(dist)).add(0.0, -POLE_TIP_DROP, 0.0);
+    }
+
+    /** Off-hand IK target: a grip point on the solved spear shaft ("holding up the top bit"). */
+    private static Vec3 offhandTarget(float partialTick) {
+        if (follow == null) return null;
+        Vec3 hand = follow.solvedHandWorld(150_000_000L);
+        Vec3 tip = follow.solvedTipWorld(150_000_000L);
+        if (hand == null || tip == null) return null;
+        return hand.add(tip.subtract(hand).scale(OFFHAND_GRIP_FRACTION));
+    }
+
+    /** Tip position for damage/trail: the guard point plus the thrust extension along the view. */
+    private static Vec3 poleTipAt(Minecraft mc, double extend) {
+        Vec3 eye = mc.player.getEyePosition(1.0f);
+        Vec3 dir = viewVector(mc.player.getXRot(), mc.player.getYRot());
+        return eye.add(dir.scale(POLE_TIP_GUARD_BLOCKS + extend))
+                .add(0.0, -POLE_TIP_DROP, 0.0);
+    }
+
+    /** Thrust extension envelope: slight windback, sharp lunge out, smooth return. */
+    private static double thrustExtendAt(double seconds) {
+        double span = Math.max(0.0, thrustPeak - POLE_TIP_GUARD_BLOCKS);
+        if (seconds <= THRUST_OUT_SECONDS) {
+            double u = Math.max(0.0, seconds) / THRUST_OUT_SECONDS;
+            double ss = u * u * (3.0 - 2.0 * u);
+            double wind = Math.max(0.0, 1.0 - u * 3.0);
+            return span * ss - 0.12 * wind * wind;
+        }
+        double v = Math.min(1.0, (seconds - THRUST_OUT_SECONDS) / THRUST_BACK_SECONDS);
+        double s = v * v * (3.0 - 2.0 * v);
+        return span * (1.0 - s);
+    }
+
+    private static void tickThrust(Minecraft client) {
+        if (!thrustActive) return;
+        double t = (System.nanoTime() - thrustStartNanos) / 1.0e9;
+        if (t >= THRUST_OUT_SECONDS + THRUST_BACK_SECONDS) {
+            endThrust();
+            return;
+        }
+        if (client.player == null || client.level == null) return;
+        if (!isPoleWeapon(client.player.getMainHandItem())) {
+            endThrust();
+            return;
+        }
+        double extend = thrustExtendAt(t);
+        Vec3 tip = poleTipAt(client, extend);
+        sweepThrustTip(client, lastThrustTip, tip);
+        lastThrustTip = tip;
+    }
+
+    private static void endThrust() {
+        thrustActive = false;
+        thrustEndNanos = System.nanoTime();
+        trail.time(ARC_LIFETIME);
+    }
+
+    private static void sweepThrustTip(Minecraft mc, Vec3 from, Vec3 to) {
+        if (from == null || to == null || mc.player.isSpectator()) return;
+        if (!ARC_DAMAGE_ALL && thrustHitDone) return;
+        Level level = mc.level;
+        if (level == null) return;
+
+        double len = from.distanceTo(to);
+        int steps = Math.max(1, (int) Math.ceil(len / THRUST_STEP_BLOCKS));
+        Vec3 eye = mc.player.getEyePosition(1.0f);
+        AABB sweepBox = new AABB(from, to).inflate(TIP_HIT_TOLERANCE + 0.1);
+
+        // Order hits along the stab path: the tip strikes what it reaches first.
+        record Slice(double t, Entity target) {}
+        List<Slice> slices = new ArrayList<>();
+
+        for (Entity entity : level.getEntities(mc.player, sweepBox,
+                e -> e instanceof LivingEntity && e.isAlive() && !e.isSpectator()
+                        && !damagedThisArc.contains(e.getId()))) {
+            AABB box = entity.getBoundingBox().inflate(TIP_HIT_TOLERANCE);
+            for (int i = 0; i <= steps; i++) {
+                Vec3 p = from.lerp(to, (double) i / steps);
+                if (!box.contains(p)) continue;
+                BlockHitResult wall = level.clip(new ClipContext(eye, p,
+                        ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
+                if (wall.getType() != HitResult.Type.MISS) break;
+                slices.add(new Slice(from.distanceToSqr(p), entity));
+                break;
+            }
+        }
+
+        slices.sort(Comparator.comparingDouble(Slice::t));
+
+        for (Slice slice : slices) {
+            damage(mc, slice.target());
+            if (!ARC_DAMAGE_ALL) {
+                thrustHitDone = true;
+                return;
+            }
+        }
     }
 
     private static void updateFollowWeapon(Minecraft client) {
-        if (follow == null || client.player == null) return;
+        if (client.player == null) return;
         ItemStack stack = client.player.getMainHandItem();
-        if (stack.is(ItemTags.SPEARS)) follow.tipOffset(IKVec3.of(0, SPEAR_TIP_UNITS, 0));
-        else if (stack.is(Items.TRIDENT)) follow.tipOffset(IKVec3.of(0, TRIDENT_TIP_UNITS, 0));
-        else follow.tipOffset(IKVec3.of(0, 22, 0));
+        if (follow == null) return;
+        if (isPoleWeapon(stack)) {
+            double lever = stack.is(Items.TRIDENT) ? TRIDENT_LEVER_BLOCKS : SPEAR_LEVER_BLOCKS;
+            follow.tipOffset(IKVec3.of(0, lever * 16.0, 0))
+                    .targetSource(SwordArc::poleTipTarget)
+                    .armExtend(POLE_ARM_EXTEND);
+            if (offhand == null && FOLLOW_ENABLED) {
+                offhand = SwordTrailFollow.bind(client.player)
+                        .arm(opposite(client.player.getMainArm()))
+                        .tipOffset(IKVec3.of(0, 10, 0))
+                        .targetSource(SwordArc::offhandTarget)
+                        .armExtend(OFFHAND_ARM_EXTEND)
+                        .strength(0.9)
+                        .handOffset(IKVec3.of(0, 10, 0));
+                SwordArcsClient.LOGGER.info("[SwordArc] off-hand spear grip wired (fraction "
+                        + OFFHAND_GRIP_FRACTION + ")");
+            }
+        } else {
+            follow.tipOffset(IKVec3.of(0, 22, 0)).trail(trail, FOLLOW_BLOCKS_BEHIND).armExtend(0.0);
+            unbindOffhand();
+        }
+    }
+
+    private static void unbindOffhand() {
+        if (offhand != null) {
+            SwordTrailFollow.unbind(offhand);
+            offhand = null;
+        }
+    }
+
+    private static HumanoidArm opposite(HumanoidArm arm) {
+        return arm == HumanoidArm.LEFT ? HumanoidArm.RIGHT : HumanoidArm.LEFT;
     }
 
     private static Vec3 viewVector(float pitchDeg, float yawDeg) {
@@ -336,5 +563,23 @@ public final class SwordArc {
 
     public static boolean isDragging() {
         return dragging;
+    }
+
+    // ---------------------------------------------------- Flashback compat ---
+
+    /**
+     * Anchor snapshot for the Flashback recorder (called once per rendered
+     * frame while a recording is active). Returns exactly what
+     * {@link #anchor(float)} returns — null whenever no arc/thrust is live.
+     * A second call within the same frame is harmless: scanStroke early-returns
+     * because lastStrokeHead already equals the new head.
+     */
+    public static Vec3 anchorForCompat(float partialTick) {
+        return computeAnchor(partialTick);
+    }
+
+    /** Trail style used by the replay renderer in FlashbackCompat. */
+    public static TrailManager.Style arcStyleForCompat() {
+        return arcStyle;
     }
 }

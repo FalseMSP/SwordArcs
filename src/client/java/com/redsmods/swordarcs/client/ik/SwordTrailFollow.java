@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import com.redsmods.swordarcs.client.SwordArc;
 import com.redsmods.swordarcs.client.SwordArcsClient;
@@ -225,8 +226,8 @@ public final class SwordTrailFollow {
         if (p == null || p.isRemoved()) return false;
         if (!mc.options.getCameraType().isFirstPerson()) return false;
         if (p.isSpectator() || p.isInvisible() || p.isSleeping()) return false;
-        if (!SwordArc.isDragging()) return false;
-        return isBladeItem(p.getMainHandItem());
+        if (!SwordArc.isDragging() && !SwordArc.isPolePose()) return false;
+        return isBladeItem(p.getMainHandItem()) || SwordArc.isPoleWeapon(p.getMainHandItem());
     }
 
     public static boolean isFirstPersonBodyActive() {
@@ -335,6 +336,18 @@ public final class SwordTrailFollow {
         private long debugTargetNanos;
         private Vec3 debugSolvedWorld;
         private long debugSolvedNanos;
+
+        private boolean pivotShiftEnabled;
+        private double pivotShiftMaxBlocks = 0.5;
+        private IKVec3 restPivotUnits;
+        private boolean pivotShifted;
+        private IKVec3 lastShiftUnits = IKVec3.ZERO;
+        private IKVec3 shiftedPivotUnits;
+        private Vec3 solvedHandWorld;
+        private Vec3 solvedTipWorld;
+        private long solvedNanos;
+
+        private Supplier<Vec3> shaftAimWorldSource;
 
         private double blend;
         private long lastApplyNanos;
@@ -496,6 +509,74 @@ public final class SwordTrailFollow {
             return this;
         }
 
+        /**
+         * Lets the first chain part's pivot slide (in blocks, world scale) toward the
+         * target after the IK solve. Needed because a one-bone arm chain holds the tip
+         * at a rigid distance from the shoulder: without the slide the thrust target
+         * barely moves the rendered weapon.
+         */
+        public FollowBinding armExtend(double maxBlocks) {
+            this.pivotShiftEnabled = maxBlocks > 0.0;
+            this.pivotShiftMaxBlocks = Math.max(0.0, maxBlocks);
+            return this;
+        }
+
+        /**
+         * World-space direction the held shaft should point down (polearm
+         * "tip on the crosshair" mode). {@code targetSource} bindings get no trail
+         * tangent, so without this the wrist pass never runs and the weapon would
+         * keep its vanilla hold angle instead of aiming at the target.
+         */
+        public FollowBinding shaftAim(Supplier<Vec3> shaftDirWorldSource) {
+            this.shaftAimWorldSource = shaftDirWorldSource;
+            return this;
+        }
+
+        /** World-space hand position of the last successful solve (null if stale). */
+        public Vec3 solvedHandWorld(long maxAgeNanos) {
+            return fresh(solvedHandWorld, maxAgeNanos);
+        }
+
+        /** World-space weapon-tip position of the last successful solve (null if stale). */
+        public Vec3 solvedTipWorld(long maxAgeNanos) {
+            return fresh(solvedTipWorld, maxAgeNanos);
+        }
+
+        private Vec3 fresh(Vec3 v, long maxAgeNanos) {
+            return v != null && System.nanoTime() - solvedNanos < maxAgeNanos ? v : null;
+        }
+
+        /** Undoes this binding's previous-frame pivot slide (see {@link #armExtend}). */
+        private void undoPivotShift(PoseMath.PoseCarrier armPart) {
+            if (!pivotShifted || armPart == null) return;
+            if (shiftedPivotUnits == null
+                    || armPart.pivotUnits().sub(shiftedPivotUnits).lengthSqr() > 1.0e-8) return;
+            armPart.setPivot(armPart.pivotUnits().sub(lastShiftUnits));
+            pivotShifted = false;
+        }
+
+        /**
+         * Slides the first chain bone's pivot toward the target by the solve residual,
+         * clamped to {@link #pivotShiftMaxBlocks}. The IK chain pins the tip at a rigid
+         * distance from its root joint; without this slide an out-of-reach target can
+         * only orbit the tip around the shoulder, never lunge forward.
+         *
+         * @return the applied shift in blocks (model space), {@link IKVec3#ZERO} if none
+         */
+        private IKVec3 applyPivotShift(PoseMath.PoseCarrier armPart, IKVec3 targetModel, IKVec3 landedModel) {
+            if (!pivotShiftEnabled || armPart == null) return IKVec3.ZERO;
+            IKVec3 residual = targetModel.sub(landedModel);
+            double len = residual.length();
+            if (len < 1.0e-5) return IKVec3.ZERO;
+            double clamped = Math.min(len, pivotShiftMaxBlocks);
+            IKVec3 shiftBlocks = residual.mul(clamped / len);
+            lastShiftUnits = shiftBlocks.mul(16.0);
+            armPart.setPivot(armPart.pivotUnits().add(lastShiftUnits));
+            shiftedPivotUnits = armPart.pivotUnits();
+            pivotShifted = true;
+            return shiftBlocks;
+        }
+
         public LivingEntity entity() { return entity; }
         public List<String> bonePath() { return bonePath; }
 
@@ -575,12 +656,29 @@ public final class SwordTrailFollow {
             Vec3 targetWorld = resolveTargetWithGrace(pt);
 
             IKVec3 tangentWorld = targetWorld != null ? trailTangent() : null;
+            if (tangentWorld == null && targetWorld != null && shaftAimWorldSource != null) {
+                Vec3 shaftDir = shaftAimWorldSource.get();
+                if (shaftDir != null) tangentWorld = IKVec3.of(shaftDir.x, shaftDir.y, shaftDir.z).normalized();
+            }
             boolean hasTarget = advanceBlend(targetWorld != null);
             if (!hasTarget) {
                 once(I_NO_TARGET, false,
                         "no follow target this frame — bind .trail(trail, blocksBehindTip) or .targetSource(...)");
                 smoothedTangentWorld = null;
                 tpRollState.reset();
+                if (pivotShifted && restPivotUnits != null) {
+                    List<PoseMath.PoseCarrier> idleParts = resolveLiveParts(model);
+                    if (idleParts != null && idleParts.size() > 1) {
+                        PoseMath.PoseCarrier idleArm = idleParts.get(1);
+                        IKVec3 remaining = idleArm.pivotUnits().sub(restPivotUnits);
+                        if (remaining.length() < 0.05) {
+                            idleArm.setPivot(restPivotUnits);
+                            pivotShifted = false;
+                        } else {
+                            idleArm.setPivot(restPivotUnits.add(remaining.mul(0.6)));
+                        }
+                    }
+                }
                 if (blend > 0.0 && lastApplied != null) blendOut(model);
                 return;
             }
@@ -608,6 +706,9 @@ public final class SwordTrailFollow {
                                 + " (this may be an armor/layer model; the body model applies the follow pose)");
                 return;
             }
+
+            PoseMath.PoseCarrier armPart = parts.get(1);
+            undoPivotShift(armPart);
 
             IKVec3 pointModel = root.toModel(IKVec3.of(targetWorld.x, targetWorld.y, targetWorld.z));
             IKVec3 targetModel = pointModel;
@@ -693,6 +794,15 @@ public final class SwordTrailFollow {
                     }
                 }
             }
+
+            if (restPivotUnits == null) restPivotUnits = armPart.pivotUnits();
+            IKVec3 shiftBlocks = applyPivotShift(armPart, targetModel, landed);
+            IKVec3 tipModel = shiftBlocks.lengthSqr() > 1.0e-12 ? landed.add(shiftBlocks) : landed;
+            IKVec3 handWorld = root.toWorld(armPart.pivotUnits().mul(1.0 / 16.0));
+            IKVec3 tipWorldVec = root.toWorld(tipModel);
+            solvedHandWorld = new Vec3(handWorld.x, handWorld.y, handWorld.z);
+            solvedTipWorld = new Vec3(tipWorldVec.x, tipWorldVec.y, tipWorldVec.z);
+            solvedNanos = System.nanoTime();
 
             clampPoseStep(parts, prevFinal, maxStep);
 
@@ -841,6 +951,13 @@ public final class SwordTrailFollow {
             part.zRot = (float) zRot;
             part.yRot = (float) yRot;
             part.xRot = (float) xRot;
+        }
+
+        @Override
+        public void setPivot(IKVec3 units) {
+            part.x = (float) units.x;
+            part.y = (float) units.y;
+            part.z = (float) units.z;
         }
     }
 }

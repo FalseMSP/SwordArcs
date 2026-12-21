@@ -16,6 +16,8 @@ public final class PoseMath {
         IKVec3 scale();
 
         void setEuler(double zRot, double yRot, double xRot);
+
+        default void setPivot(IKVec3 units) {}
     }
 
     private PoseMath() {}

@@ -1,5 +1,6 @@
 package com.redsmods.swordarcs.client.mixin;
 
+import com.redsmods.swordarcs.client.SwordArc;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.phys.HitResult;
 import org.spongepowered.asm.mixin.Mixin;
@@ -15,6 +16,10 @@ public abstract class PlayerSwingMixin {
 
     @Inject(method = "startAttack", at = @At("HEAD"), cancellable = true)
     private void tactical$startAttack(CallbackInfoReturnable<Boolean> cir) {
+        if (SwordArc.tryBeginThrust()) {
+            cir.setReturnValue(false);
+            return;
+        }
         // Let block breaking through if you want to keep mining
         if (hitResult != null && hitResult.getType() == HitResult.Type.BLOCK) return;
 

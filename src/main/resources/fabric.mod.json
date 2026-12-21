@@ -5,13 +5,9 @@
 	"name": "SwordArcs",
 	"description": "This is an example description! Tell everyone what your mod is about!",
 	"authors": [
-		"Me!"
+		"RedLife"
 	],
-	"contact": {
-		"homepage": "https://fabricmc.net/",
-		"sources": "https://github.com/FabricMC/fabric-example-mod"
-	},
-	"license": "CC0-1.0",
+	"license": "ARR",
 	"icon": "assets/swordarcs/icon.png",
 	"environment": "*",
 	"entrypoints": {
@@ -44,6 +40,7 @@
 	},
 	"suggests": {
 		"iris": "*",
-		"modmenu": "*"
+		"modmenu": "*",
+		"flashback": "*"
 	}
 }
