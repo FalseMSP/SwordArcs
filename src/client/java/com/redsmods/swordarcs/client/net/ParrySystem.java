@@ -257,7 +257,7 @@ public final class ParrySystem {
 
         SwingVfx.addParryFlash(point.x, point.y, point.z);
         mc.player.playSound(com.redsmods.swordarcs.SwordArcsSounds.PARRY_DING, 1.0f, 1.0f);
-        mc.player.sendSystemMessage(Component.literal("Parried!"));
+//        mc.player.sendSystemMessage(Component.literal("Parried!"));
         RemoteArcRenderer.breakTrailOf(attackerId);
         FlashbackCompat.writeParry(new com.redsmods.swordarcs.client.flashback.SwordArcsParry(
                 mc.player.getId(), attackerId, point.x, point.y, point.z, rollbackSeconds));
@@ -278,7 +278,7 @@ public final class ParrySystem {
         boolean isAttacker = mc.player.getId() == result.attackerId();
 
         if (isAttacker) {
-            mc.player.sendSystemMessage(Component.literal("Parried!"));
+//            mc.player.sendSystemMessage(Component.literal("Parried!"));
         } else if (!isVictim) {
             SwingVfx.addParryFlash(result.sliceX(), result.sliceY(), result.sliceZ());
             RemoteArcRenderer.breakTrailOf(result.attackerId());

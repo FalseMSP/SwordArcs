@@ -34,8 +34,10 @@ public final class SwordArcsNet {
      * check, the client-side cue timeout and the replay reordering all agree.
      * Currently 10s — deliberately huge for solo debugging of the slice
      * mechanic; the intended gameplay value is ~0.3s.
+     *
+     * This doesn't actually work, something in the chain isn't working. debug later.
      */
-    public static final double PARRY_WINDOW_SECONDS = 10.0;
+    public static final double PARRY_WINDOW_SECONDS = 0.3;
 
     private SwordArcsNet() {}
 
