@@ -7,7 +7,9 @@ import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.damagesource.DamageSource;
@@ -31,7 +33,11 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * but the damage itself is recorded as a debt instead of being applied (the
  * {@code actuallyHurt} mixin cancels the health change, and the impact's
  * damage-event broadcast is suppressed, so no hurt animation, sound or red
- * flash plays at impact). The debt always settles through the normal damage
+ * flash plays at impact). The deferral covers <b>every</b> victim of a
+ * player's melee hit — mobs too; they have nothing to parry with, so they
+ * never receive a cue and their debt always settles in full. The cue, slice
+ * and refund flow is exclusive to modded player victims. The debt always
+ * settles through the normal damage
  * pipeline when the window closes
  * ({@link SwordArcsNet#PARRY_WINDOW_SECONDS} plus a small grace): health
  * moves and the <b>visible damage tick plays then</b> — in full if the
@@ -91,7 +97,9 @@ public final class ParryRules {
 
     private static final class ScheduledPayout {
         final int victimId;
+        /** Null for non-player victims — those resolve by entity id + dimension. */
         final UUID victimUuid;
+        final ResourceKey<Level> dimension;
         final int attackerId;
         final UUID attackerUuid;
         final float amount;
@@ -99,10 +107,12 @@ public final class ParryRules {
         final long dueMillis;
         volatile boolean parried;
 
-        ScheduledPayout(int victimId, UUID victimUuid, int attackerId, UUID attackerUuid,
+        ScheduledPayout(int victimId, UUID victimUuid, ResourceKey<Level> dimension,
+                int attackerId, UUID attackerUuid,
                 float amount, long hitMillis, long dueMillis) {
             this.victimId = victimId;
             this.victimUuid = victimUuid;
+            this.dimension = dimension;
             this.attackerId = attackerId;
             this.attackerUuid = attackerUuid;
             this.amount = amount;
@@ -138,39 +148,43 @@ public final class ParryRules {
             IMPACT_TICK_SUPPRESSED.set(Boolean.FALSE);
 
             if (isPayoutHit()) return true;
-            if (!(entity instanceof ServerPlayer victim)) {
-                Entity skippingAttacker =
-                        source.getDirectEntity() != null ? source.getDirectEntity() : source.getEntity();
-                if (skippingAttacker instanceof Player) {
-                    logThrottled("[SwordArcs] parry skipped: a player hit non-player target {} ({}); "
-                            + "the parry referee only arbitrates player-vs-player hits",
-                            entity.getId(), entity.getType().toShortString());
-                }
-                return true;
-            }
+            if (!(entity instanceof LivingEntity victim)) return true;
             Entity attacker = source.getDirectEntity() != null ? source.getDirectEntity() : source.getEntity();
             if (!(attacker instanceof Player)) return true;
 
             long hitMillis = System.currentTimeMillis();
 
-            if (!ServerPlayNetworking.canSend(victim, SwordArcsNet.ParryCue.TYPE)) {
+            // Every hit made by a player is deferred: the impact lands
+            // knockback and i-frames only, the health change (and its
+            // visible tick) move to payout time. Only modded PLAYER victims
+            // additionally get the parry cue — a mob has nothing to parry
+            // with, but its damage still settles at window close exactly
+            // like a player's.
+            boolean parryable = victim instanceof ServerPlayer
+                    && ServerPlayNetworking.canSend((ServerPlayer) victim, SwordArcsNet.ParryCue.TYPE);
+            if (parryable) {
+                OPEN_CUES.put(victim.getId(), new LiveCue(attacker.getId(), hitMillis));
+                ServerPlayNetworking.send((ServerPlayer) victim,
+                        new SwordArcsNet.ParryCue(victim.getId(), attacker.getId(), hitMillis));
+                LOGGER.info("[SwordArcs] parry cue opened: victim={} attacker={} window={}ms — "
+                        + "impact damage deferred to payout",
+                        victim.getId(), attacker.getId(),
+                        (long) (SwordArcsNet.PARRY_WINDOW_SECONDS * 1000.0));
+            } else if (victim instanceof ServerPlayer) {
                 LOGGER.info("[SwordArcs] parry skipped: victim={} cannot receive parry cues "
-                        + "(their client lacks the mod or runs an older build)", victim.getId());
-                return true;
+                        + "(their client lacks the mod or runs an older build) — damage still deferred",
+                        victim.getId());
+            } else {
+                logThrottled("[SwordArcs] victim={} ({}) is not a player — no parry cue; "
+                        + "damage still deferred to payout",
+                        victim.getId(), victim.getType().toShortString());
             }
 
             PENDING_HITS.put(victim.getId(), new PendingHit(attacker.getId(), hitMillis));
-            OPEN_CUES.put(victim.getId(), new LiveCue(attacker.getId(), hitMillis));
             // This hit's visible damage tick moves to payout time: set before the
             // health change is deferred, so the suppression is active wherever in
             // hurtServer the damage-event broadcast happens to sit.
             IMPACT_TICK_SUPPRESSED.set(Boolean.TRUE);
-            ServerPlayNetworking.send(victim,
-                    new SwordArcsNet.ParryCue(victim.getId(), attacker.getId(), hitMillis));
-            LOGGER.info("[SwordArcs] parry cue opened: victim={} attacker={} window={}ms — "
-                    + "impact damage deferred to payout",
-                    victim.getId(), attacker.getId(),
-                    (long) (SwordArcsNet.PARRY_WINDOW_SECONDS * 1000.0));
             return true;
         });
 
@@ -178,11 +192,14 @@ public final class ParryRules {
     }
 
     /**
-     * Called at the head of {@code Player.actuallyHurt} by the mixin. If a
-     * pending parry-eligible hit matches this damage call, its amount is
-     * scheduled as a debt and the vanilla health change is cancelled (the
+     * Called at the head of {@code Player.actuallyHurt} (player victims) and
+     * {@code LivingEntity.actuallyHurt} (every other victim — mobs) by the
+     * mixins. If a pending deferred hit matches this damage call, its amount
+     * is scheduled as a debt and the vanilla health change is cancelled (the
      * hit already delivered its knockback, sounds and i-frames upstream in
-     * {@code hurtServer}).
+     * {@code hurtServer}). A player victim never reaches the LivingEntity
+     * injection because {@code Player} fully overrides {@code actuallyHurt},
+     * so no victim is ever deferred twice.
      *
      * @return true if this damage application must be cancelled
      */
@@ -201,10 +218,11 @@ public final class ParryRules {
             return false;
         }
 
-        if (amount > 0.0f && entity instanceof Player victimPlayer) {
+        if (amount > 0.0f) {
             long windowMillis = (long) (SwordArcsNet.PARRY_WINDOW_SECONDS * 1000.0);
             long due = pending.hitMillis() + windowMillis + PAYOUT_GRACE_MILLIS;
-            SCHEDULED.add(new ScheduledPayout(entity.getId(), victimPlayer.getUUID(),
+            UUID victimUuid = entity instanceof Player ? ((Player) entity).getUUID() : null;
+            SCHEDULED.add(new ScheduledPayout(entity.getId(), victimUuid, entity.level().dimension(),
                     attacker.getId(), attacker.getUUID(), amount, pending.hitMillis(), due));
             LOGGER.info("[SwordArcs] hit deferred: victim={} amount={} — damage and tick land in {} ms (parry window {} ms)",
                     entity.getId(), amount, windowMillis + PAYOUT_GRACE_MILLIS, windowMillis);
@@ -230,10 +248,10 @@ public final class ParryRules {
      * itself was tick-less. Death still routes through vanilla
      * {@code hurtServer} (death message, drops, totem check).
      */
-    private static void settlePayout(ServerPlayer victim, UUID attackerUuid, float pay) {
-        MinecraftServer server = victim.level().getServer();
-        Player attacker = server.getPlayerList().getPlayer(attackerUuid);
-        Level level = victim.level();
+    private static void settlePayout(LivingEntity victim, UUID attackerUuid, float pay) {
+        if (!(victim.level() instanceof ServerLevel level)) return;
+
+        Player attacker = level.getServer().getPlayerList().getPlayer(attackerUuid);
         DamageSource damageSource = attacker != null
                 ? level.damageSources().playerAttack(attacker)
                 : level.damageSources().generic();
@@ -243,7 +261,7 @@ public final class ParryRules {
         PAYOUT_HIT.set(Boolean.TRUE);
         IMPACT_TICK_SUPPRESSED.set(Boolean.FALSE);
         try {
-            victim.hurtServer(victim.level(), damageSource, pay);
+            victim.hurtServer(level, damageSource, pay);
         } finally {
             PAYOUT_HIT.set(Boolean.FALSE);
         }
@@ -256,7 +274,7 @@ public final class ParryRules {
             if (now < payout.dueMillis) continue;
             SCHEDULED.remove(payout);
 
-            ServerPlayer victim = server.getPlayerList().getPlayer(payout.victimUuid);
+            LivingEntity victim = resolveVictim(server, payout);
             if (victim == null || victim.isRemoved() || victim.isDeadOrDying()) continue;
             if (payout.amount <= 0.0f) continue;
 
@@ -265,6 +283,21 @@ public final class ParryRules {
                     payout.victimId, pay, now - payout.hitMillis, payout.parried);
             settlePayout(victim, payout.attackerUuid, pay);
         }
+    }
+
+    /**
+     * Player victims resolve by UUID (survives re-login inside the window);
+     * every other victim — mobs — by entity id inside the recorded
+     * dimension.
+     */
+    private static LivingEntity resolveVictim(MinecraftServer server, ScheduledPayout payout) {
+        if (payout.victimUuid != null) {
+            return server.getPlayerList().getPlayer(payout.victimUuid);
+        }
+        ServerLevel level = server.getLevel(payout.dimension);
+        if (level == null) return null;
+        Entity entity = level.getEntity(payout.victimId);
+        return entity instanceof LivingEntity ? (LivingEntity) entity : null;
     }
 
     private static void onParryClaim(SwordArcsNet.Parry claim, ServerPlayNetworking.Context ctx) {
