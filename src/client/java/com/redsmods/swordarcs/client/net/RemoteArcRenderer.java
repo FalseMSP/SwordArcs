@@ -30,18 +30,9 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 
-/**
- * Renders other players' sword trails and IK weapon poses, fed by the
- * server's relay of their arc traces. This is the live-multiplayer
- * generalisation of the Flashback replay renderer: the same blob decode,
- * trail rebuild, fade logic and per-entity follow bindings, but keyed by
- * remote entity id instead of a replay's fake local player, and with a
- * timeout so players who leave tracking range are cleaned up.
- */
 public final class RemoteArcRenderer {
     private static final Map<Integer, RemoteState> REMOTE = new HashMap<>();
 
-    /** A remote player silent for this many millis is dropped (left tracking range, logged off...). */
     private static final long TIMEOUT_MILLIS = 10_000;
 
     private static final int MODE_OFF = 0;
@@ -72,9 +63,6 @@ public final class RemoteArcRenderer {
     private RemoteArcRenderer() {}
 
     public static void init() {
-        // The clientbound payload type is registered by ArcTraceRelay.init()
-        // (main entrypoint, runs in every process) — see the note in
-        // RemoteArcSender.init() for why it must NOT be registered here again.
         ClientPlayNetworking.registerGlobalReceiver(SwordArcsNet.Remote.TYPE, (payload, context) -> {
             if (!SwordArc.remoteTrailsEnabled()) return;
             try {
@@ -88,9 +76,8 @@ public final class RemoteArcRenderer {
         ClientTickEvents.END_LEVEL_TICK.register(level -> tickCleanup());
     }
 
-    /** Same look as the live arc trail (width curve, colours, alignment). */
     private static TrailRenderer makeTrail() {
-        return new TrailRenderer()
+        TrailRenderer t = new TrailRenderer()
                 .time(SwordArc.ARC_LIFETIME)
                 .minVertexDistance(SwordArc.MIN_VERTEX_DISTANCE)
                 .widthCurve(TrailRenderer.Curve.of(
@@ -100,6 +87,8 @@ public final class RemoteArcRenderer {
                 .colors(0xFFFFFFFF, (remoteColor() & 0x00FFFFFF) | 0x55000000)
                 .alignment(TrailRenderer.Alignment.VIEW)
                 .autodestruct(false);
+        SwingVfx.applySpectacularStyle(t, remoteColor());
+        return t;
     }
 
     private static int remoteColor() {
@@ -133,9 +122,6 @@ public final class RemoteArcRenderer {
                 SwordArcsClient.LOGGER.info("[SwordArcs] now rendering remote arcs for entity {}", entityId);
             }
         }
-        // Spread the packet's samples over the time since the previous one:
-        // a tick's worth of frames arrive together, the trail clock must
-        // advance smoothly between them.
         long now = System.currentTimeMillis();
         double packetDt = state.lastPacketMillis == 0 ? 0.05 : Math.min(0.25,
                 Math.max(0.0, (now - state.lastPacketMillis) / 1000.0));
@@ -158,6 +144,7 @@ public final class RemoteArcRenderer {
             if (wasEmitting && !emit) {
                 state.trail.setEmitting(false);
                 state.trail.breakTrail();
+                state.trail.fadeOutAll(SwordArc.ARC_LIFETIME);
             }
             wasEmitting = emit;
             if (!emit) continue;
@@ -171,7 +158,6 @@ public final class RemoteArcRenderer {
                 : SwordArc.ARC_LIFETIME);
     }
 
-    /** Switches the remote IK binding between polearm / blade / idle, as traced. */
     private static void configureFollow(RemoteState state, int lastFlags) {
         ItemStack stack = state.entity.getMainHandItem();
         int mode = MODE_OFF;
@@ -214,7 +200,6 @@ public final class RemoteArcRenderer {
         }
     }
 
-    /** Grip point between the solved hand and tip — same fraction as live. */
     private static Vec3 offhandTarget(RemoteState state) {
         if (state.mode != MODE_POLE) return null;
         Vec3 hand = state.follow.solvedHandWorld(150_000_000L);
@@ -248,8 +233,6 @@ public final class RemoteArcRenderer {
         for (RemoteState state : REMOTE.values()) {
             if (state.entity.isRemoved()) continue;
 
-            // Advance the fade clock between packets so released trails fade
-            // smoothly instead of hanging at full brightness.
             long now = System.nanoTime();
             if (!state.trail.isEmitting()) {
                 double dt = Math.min(0.25, Math.max(0.0, (now - state.lastFadeNanos) / 1e9));
@@ -258,8 +241,16 @@ public final class RemoteArcRenderer {
             state.lastFadeNanos = now;
 
             final TrailRenderer trail = state.trail;
+            RenderType glowType = trail.glow() != null ? SwingVfx.glowRenderType() : null;
+            if (glowType != null) {
+                ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), glowType, (pose, buffer) ->
+                        trail.buildGlow(cx, cy, cz, (x, y, z, u, v, argb) -> {
+                            VertexConsumer vertex = buffer.addVertex(pose, x, y, z);
+                            vertex.setColor(argb);
+                        }));
+            }
             ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), renderType, (pose, buffer) ->
-                    trail.build(cx, cy, cz, (x, y, z, u, v, argb) -> {
+                    trail.buildCore(cx, cy, cz, (x, y, z, u, v, argb) -> {
                         VertexConsumer vertex = buffer.addVertex(pose, x, y, z);
                         vertex.setColor(argb);
                     }));
@@ -292,7 +283,6 @@ public final class RemoteArcRenderer {
         unbindOffhand(state);
     }
 
-    /** Number of live remote trails (diagnostic). */
     public static int activeCount() {
         return REMOTE.size();
     }

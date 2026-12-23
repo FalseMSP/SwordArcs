@@ -16,6 +16,8 @@ public final class SwordArcsConfig {
     public int trailColor = 0xFFFF0000;
     public boolean remoteTrails = true;
     public int remoteTrailColor = 0xFF38D9FF;
+    public double damageWindowSeconds = 0.5;
+    public boolean spectacularVfx = true;
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static SwordArcsConfig instance = new SwordArcsConfig();
@@ -64,5 +66,7 @@ public final class SwordArcsConfig {
         SwordArc.setTrailColor(c.trailColor);
         SwordArc.setRemoteTrailsEnabled(c.remoteTrails);
         SwordArc.setRemoteTrailColor(c.remoteTrailColor);
+        SwordArc.DAMAGE_WINDOW_SECONDS = c.damageWindowSeconds;
+        SwordArc.setSpectacularVfx(c.spectacularVfx);
     }
 }

@@ -71,6 +71,8 @@ public final class SwordArc {
     public static float MAX_ARC_OFFSET_YAW = 90.0f;
     public static float MAX_ARC_OFFSET_PITCH = 70.0f;
 
+    public static double DAMAGE_WINDOW_SECONDS = 0.5;
+
     // Multiplayer: remote sword trails (server relay required to see others')
     private static boolean remoteTrailsEnabled = true;
     private static int remoteTrailColor = 0xFF38D9FF;
@@ -93,6 +95,8 @@ public final class SwordArc {
     private static boolean firstHitDone;
     private static Vec3 lastStrokeHead;
     private static boolean pressConsumed;
+    private static long arcStartNanos;
+    private static boolean damageWindowOpen;
 
     private static boolean poleGuard;
     private static boolean thrustActive;
@@ -134,6 +138,7 @@ public final class SwordArc {
             poleGuard = false;
             thrustActive = false;
             pressConsumed = false;
+            damageWindowOpen = false;
             damagedThisArc.clear();
             lastStrokeHead = null;
             follow = null;
@@ -141,6 +146,8 @@ public final class SwordArc {
                 SwordTrailFollow.unbind(offhand);
                 offhand = null;
             }
+            // v3: FX from the previous world must not carry into the new one.
+            com.redsmods.swordarcs.client.net.SwingVfx.clearFx();
             trail.time(ARC_LIFETIME);
             trail.clear();
             TrailManager.unbind(trail);
@@ -190,7 +197,10 @@ public final class SwordArc {
         }
         poleGuard = false;
         if (!now) pressConsumed = false;
-        if (now == dragging) return;
+        if (now == dragging) {
+            tickDamageWindow();
+            return;
+        }
         if (now) {
             if (pressConsumed) return;
             if (mc.hitResult instanceof EntityHitResult) {
@@ -205,19 +215,48 @@ public final class SwordArc {
         }
     }
 
+    private static void tickDamageWindow() {
+        if (!dragging || !damageWindowOpen) return;
+        if (DAMAGE_WINDOW_SECONDS <= 0) return;
+        if ((System.nanoTime() - arcStartNanos) / 1.0e9 < DAMAGE_WINDOW_SECONDS) return;
+        damageWindowOpen = false;
+        updateWindowStyling();
+    }
+
     private static void startArc(Minecraft mc) {
         arcYaw = mc.player.getYRot();
         arcPitch = mc.player.getXRot();
         damagedThisArc.clear();
         firstHitDone = false;
         lastStrokeHead = null;
+        arcStartNanos = System.nanoTime();
+        damageWindowOpen = DAMAGE_WINDOW_SECONDS > 0;
+        updateWindowStyling();
         trail.time(MAX_ARC_SECONDS);
         trail.setEmitting(true);
         trail.breakTrail();
     }
 
     private static void endArc() {
-        trail.time(ARC_LIFETIME);
+        trail.setEmitting(false);
+        trail.fadeOutAll(ARC_LIFETIME);
+        damageWindowOpen = false;
+        updateWindowStyling();
+    }
+
+    private static void updateWindowStyling() {
+        if (trail == null) return;
+        boolean live = dragging && (DAMAGE_WINDOW_SECONDS <= 0 || damageWindowOpen);
+        if (live) {
+            com.redsmods.swordarcs.client.net.SwingVfx.applySpectacularStyle(trail, ARC_COLOR);
+        } else {
+            com.redsmods.swordarcs.client.net.SwingVfx.applySpectacularStyle(trail, ARC_COLOR, false);
+            trail.colors(0xFFFFFFFF, (ARC_COLOR & 0x00FFFFFF) | 0x33000000);
+            trail.widthCurve(TrailRenderer.Curve.of(
+                    0f, ARC_WIDTH * 0.6f,
+                    0.55f, ARC_WIDTH * 0.4f,
+                    1f, ARC_WIDTH * 0.10f));
+        }
     }
 
     private static void integrate(double rawDX, double rawDY) {
@@ -367,7 +406,8 @@ public final class SwordArc {
     private static void endThrust() {
         thrustActive = false;
         thrustEndNanos = System.nanoTime();
-        trail.time(ARC_LIFETIME);
+        trail.setEmitting(false);
+        trail.fadeOutAll(ARC_LIFETIME);
     }
 
     private static void sweepThrustTip(Minecraft mc, Vec3 from, Vec3 to) {
@@ -382,7 +422,7 @@ public final class SwordArc {
         AABB sweepBox = new AABB(from, to).inflate(TIP_HIT_TOLERANCE + 0.1);
 
         // Order hits along the stab path: the tip strikes what it reaches first.
-        record Slice(double t, Entity target) {}
+        record Slice(double t, Entity target, Vec3 point) {}
         List<Slice> slices = new ArrayList<>();
 
         for (Entity entity : level.getEntities(mc.player, sweepBox,
@@ -395,7 +435,11 @@ public final class SwordArc {
                 BlockHitResult wall = level.clip(new ClipContext(eye, p,
                         ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
                 if (wall.getType() != HitResult.Type.MISS) break;
-                slices.add(new Slice(from.distanceToSqr(p), entity));
+                // Flash where the stab actually entered the hitbox, not deep
+                // inside it — the entry surface faces the camera and sits in
+                // front of the entity's model.
+                Vec3 entry = box.clip(eye, p).orElse(p);
+                slices.add(new Slice(from.distanceToSqr(p), entity, entry));
                 break;
             }
         }
@@ -403,7 +447,7 @@ public final class SwordArc {
         slices.sort(Comparator.comparingDouble(Slice::t));
 
         for (Slice slice : slices) {
-            damage(mc, slice.target());
+            damage(mc, slice.target(), slice.point());
             if (!ARC_DAMAGE_ALL) {
                 thrustHitDone = true;
                 return;
@@ -464,6 +508,8 @@ public final class SwordArc {
         if (from == null || from.distanceToSqr(head) < 1.0e-8) return;
         if (!ARC_DAMAGE_ALL && firstHitDone) return;
         if (mc.player.isSpectator()) return;
+        // Issue #3: after the damage window closes the sweep is visual only.
+        if (DAMAGE_WINDOW_SECONDS > 0 && !damageWindowOpen) return;
 
         Level level = mc.level;
         if (level == null) return;
@@ -473,7 +519,7 @@ public final class SwordArc {
 
         AABB sweepBox = new AABB(eye, from).minmax(new AABB(eye, head)).inflate(1.0);
 
-        record Slice(double t, Entity target) {}
+        record Slice(double t, Entity target, Vec3 point) {}
         List<Slice> slices = new ArrayList<>();
 
         for (Entity entity : level.getEntities(mc.player, sweepBox,
@@ -502,13 +548,13 @@ public final class SwordArc {
                     ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
             if (wall.getType() != HitResult.Type.MISS) continue;
 
-            slices.add(new Slice(hitT, entity));
+            slices.add(new Slice(hitT, entity, hitPoint));
         }
 
         slices.sort(Comparator.comparingDouble(Slice::t));
 
         for (Slice slice : slices) {
-            damage(mc, slice.target());
+            damage(mc, slice.target(), slice.point());
             if (!ARC_DAMAGE_ALL) {
                 firstHitDone = true;
                 return;
@@ -516,9 +562,10 @@ public final class SwordArc {
         }
     }
 
-    private static void damage(Minecraft mc, Entity target) {
+    private static void damage(Minecraft mc, Entity target, Vec3 hitPoint) {
         if (mc.gameMode == null) return;
         damagedThisArc.add(target.getId());
+        com.redsmods.swordarcs.client.net.SwingVfx.addFlash(hitPoint.x, hitPoint.y, hitPoint.z);
         mc.gameMode.attack(mc.player, target);
         mc.player.swing(InteractionHand.MAIN_HAND,
                 mc.player.getItemInHand(InteractionHand.MAIN_HAND).getAttackAnimation(), false);
@@ -534,13 +581,30 @@ public final class SwordArc {
                             .build());
             RenderType type = RenderType.create("swordarcs:trail_depth_written",
                     RenderSetup.builder(pipeline).createRenderSetup());
+            RenderPipeline glowPipeline = RenderPipelines.register(
+                    RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
+                            .withLocation(Identifier.fromNamespaceAndPath("swordarcs", "pipeline/trail_glow_overlay"))
+                            .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false))
+                            .withCull(false)
+                            .build());
+            RenderType glowType = RenderType.create("swordarcs:trail_glow_overlay",
+                    RenderSetup.builder(glowPipeline).createRenderSetup());
+            arcGlowType = glowType;
             return new TrailManager.Style(() -> type, false);
         } catch (Throwable t) {
             SwordArcsClient.LOGGER.error(
                     "depth-written trail pipeline registration failed", t);
+            arcGlowType = null;
             return TrailManager.plainStyle();
         }
     }
+
+    /** Overlay type for the energy glow + impact flashes (no depth write); null when unavailable. */
+    public static RenderType arcGlowTypeForCompat() {
+        return arcGlowType;
+    }
+
+    private static RenderType arcGlowType;
 
     public static TrailRenderer trail() {
         return trail;
@@ -561,7 +625,7 @@ public final class SwordArc {
     public static void setTrailColor(int argb) {
         ARC_COLOR = argb;
         if (trail != null) {
-            trail.colors(0xFFFFFFFF, (ARC_COLOR & 0x00FFFFFF) | 0x55000000);
+            updateWindowStyling();
         }
     }
 
@@ -608,5 +672,13 @@ public final class SwordArc {
 
     public static void setRemoteTrailColor(int argb) {
         remoteTrailColor = argb;
+    }
+
+    public static void setSpectacularVfx(boolean enabled) {
+        com.redsmods.swordarcs.client.net.SwingVfx.setSpectacular(enabled);
+        if (!enabled) com.redsmods.swordarcs.client.net.SwingVfx.clearFx();
+        // Re-style the local trail for the current window state; remote and
+        // replay trails pick the style up next packet / rebuild.
+        updateWindowStyling();
     }
 }

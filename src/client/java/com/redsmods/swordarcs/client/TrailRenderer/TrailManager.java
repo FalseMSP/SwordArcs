@@ -122,6 +122,8 @@ public final class TrailManager {
         Vec3 cam = ctx.levelState().cameraRenderState.pos;
         final double cx = cam.x, cy = cam.y, cz = cam.z;
 
+        boolean anyFx = com.redsmods.swordarcs.client.net.SwingVfx.hasFx();
+
         for (Binding b : BINDINGS) {
             Style style = b.style.get();
             if (style == null) continue;
@@ -144,12 +146,32 @@ public final class TrailManager {
 
             final TrailRenderer trail = b.trail;
             final boolean uv = style.uv();
+            RenderType glowType = trail.glow() != null
+                    ? com.redsmods.swordarcs.client.net.SwingVfx.glowRenderType() : null;
+            if (glowType != null) {
+                com.redsmods.swordarcs.client.net.SwingVfx.maybeSpawnEmber(trail);
+                ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), glowType, (pose, buffer) ->
+                        trail.buildGlow(cx, cy, cz, (x, y, z, u, v, argb) -> {
+                            VertexConsumer vertex = buffer.addVertex(pose, x, y, z);
+                            if (uv) vertex = vertex.setUv(u, v);
+                            vertex.setColor(argb);
+                        }));
+            }
             ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), renderType, (pose, buffer) ->
-                    trail.build(cx, cy, cz, (x, y, z, u, v, argb) -> {
+                    trail.buildCore(cx, cy, cz, (x, y, z, u, v, argb) -> {
                         VertexConsumer vertex = buffer.addVertex(pose, x, y, z);
                         if (uv) vertex = vertex.setUv(u, v);
                         vertex.setColor(argb);
                     }));
+        }
+
+        if (anyFx) {
+            RenderType fxType = com.redsmods.swordarcs.client.net.SwingVfx.glowRenderType();
+            if (fxType != null) {
+                ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), fxType, (pose, buffer) ->
+                        com.redsmods.swordarcs.client.net.SwingVfx.emitFx(cx, cy, cz, System.nanoTime(),
+                                (x, y, z, u, v, argb) -> buffer.addVertex(pose, x, y, z).setColor(argb)));
+            }
         }
     }
 }

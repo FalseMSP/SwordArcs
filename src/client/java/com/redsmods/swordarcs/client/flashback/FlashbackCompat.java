@@ -244,9 +244,13 @@ public final class FlashbackCompat {
             boolean emit = (flags & SwordArcsArcTrace.FLAG_EMIT) != 0;
             if (wasEmitting && !emit) {
                 // End of stroke: the live trail breaks on release; match it so
-                // the replayed line does not stretch into the fade.
+                // the replayed line does not stretch into the fade, and fade
+                // every point out on its own per-point window — old strokes
+                // keep dying on schedule even when the replayed player starts
+                // a new stroke while the previous one is still fading.
                 replayTrail.setEmitting(false);
                 replayTrail.breakTrail();
+                replayTrail.fadeOutAll(SwordArc.ARC_LIFETIME);
             }
             wasEmitting = emit;
             if (!emit) continue;
@@ -284,9 +288,13 @@ public final class FlashbackCompat {
         return true;
     }
 
-    /** Same look as the live arc trail (width curve, colours, alignment). */
+    /**
+     * Same look as the live arc trail, restyled by SwingVfx: the hot-core
+     * gradient and slash-silhouette width curve on the one continuous ribbon.
+     * Falls back to the plain look when the style toggle is off.
+     */
     private static TrailRenderer makeReplayTrail() {
-        return new TrailRenderer()
+        TrailRenderer t = new TrailRenderer()
                 .time(SwordArc.ARC_LIFETIME)
                 .minVertexDistance(SwordArc.MIN_VERTEX_DISTANCE)
                 .widthCurve(TrailRenderer.Curve.of(
@@ -296,6 +304,8 @@ public final class FlashbackCompat {
                 .colors(0xFFFFFFFF, (SwordArc.ARC_COLOR & 0x00FFFFFF) | 0x55000000)
                 .alignment(TrailRenderer.Alignment.VIEW)
                 .autodestruct(false);
+        com.redsmods.swordarcs.client.net.SwingVfx.applySpectacularStyle(t, SwordArc.ARC_COLOR);
+        return t;
     }
 
     /** Switches the IK binding between polearm / blade / idle, as recorded. */
@@ -385,8 +395,17 @@ public final class FlashbackCompat {
         }
         Vec3 cam = ctx.levelState().cameraRenderState.pos;
         final double cx = cam.x, cy = cam.y, cz = cam.z;
+        RenderType glowType = replayTrail.glow() != null
+                ? com.redsmods.swordarcs.client.net.SwingVfx.glowRenderType() : null;
+        if (glowType != null) {
+            ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), glowType, (pose, buffer) ->
+                    replayTrail.buildGlow(cx, cy, cz, (x, y, z, u, v, argb) -> {
+                        VertexConsumer vertex = buffer.addVertex(pose, x, y, z);
+                        vertex.setColor(argb);
+                    }));
+        }
         ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), renderType, (pose, buffer) ->
-                replayTrail.build(cx, cy, cz, (x, y, z, u, v, argb) -> {
+                replayTrail.buildCore(cx, cy, cz, (x, y, z, u, v, argb) -> {
                     VertexConsumer vertex = buffer.addVertex(pose, x, y, z);
                     vertex.setColor(argb);
                 }));

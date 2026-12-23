@@ -9,6 +9,28 @@ public final class TrailRenderer {
     public enum Alignment { VIEW, FACING }
     public enum TextureMode { STRETCH, TILE }
 
+    // glow pass
+    public static final class GlowSpec {
+        public final Curve widthFactor;
+        public final float alphaScale;
+        public final float whiteShift;
+        public final float pulseAmp;
+        public final EnergyField field;
+
+        @FunctionalInterface
+        public interface EnergyField {
+            double at(double x, double y, double z, double age);
+        }
+
+        public GlowSpec(Curve widthFactor, float alphaScale, float whiteShift, float pulseAmp, EnergyField field) {
+            this.widthFactor = widthFactor;
+            this.alphaScale = alphaScale;
+            this.whiteShift = whiteShift;
+            this.pulseAmp = pulseAmp;
+            this.field = field;
+        }
+    }
+
     @FunctionalInterface
     public interface VertexSink {
         void vertex(float x, float y, float z, float u, float v, int argb);
@@ -96,9 +118,10 @@ public final class TrailRenderer {
 
     private static final class Point {
         final double x, y, z, birth;
+        final double life;
         final boolean breakBefore;
-        Point(double x, double y, double z, double birth, boolean breakBefore) {
-            this.x = x; this.y = y; this.z = z; this.birth = birth; this.breakBefore = breakBefore;
+        Point(double x, double y, double z, double birth, double life, boolean breakBefore) {
+            this.x = x; this.y = y; this.z = z; this.birth = birth; this.life = life; this.breakBefore = breakBefore;
         }
     }
 
@@ -109,7 +132,8 @@ public final class TrailRenderer {
     private boolean destroyed;
     private boolean pendingBreak;
 
-    private double time = 5.0;
+    /** Fade window (seconds) assigned to points created from now on. */
+    private double life = 5.0;
     private double minVertexDistance = 0.1;
     private boolean emitting = true;
     private boolean autodestruct = false;
@@ -128,12 +152,13 @@ public final class TrailRenderer {
     private double jitterAmplitude = 0;
     private double jitterHz = 30;
     private double uvScroll = 0;
+    private GlowSpec glow;
 
     private double[] px = new double[64], py = new double[64], pz = new double[64];
     private float[] pa = new float[64];
     private double[] pb = new double[64];
 
-    public TrailRenderer time(double seconds) { this.time = Math.max(1e-3, seconds); return this; }
+    public TrailRenderer time(double seconds) { this.life = Math.max(1e-3, seconds); return this; }
     public TrailRenderer minVertexDistance(double blocks) { this.minVertexDistance = Math.max(0, blocks); return this; }
     public TrailRenderer autodestruct(boolean v) { this.autodestruct = v; return this; }
     public TrailRenderer widthMultiplier(float v) { this.widthMultiplier = v; return this; }
@@ -153,6 +178,10 @@ public final class TrailRenderer {
     }
 
     public TrailRenderer uvScroll(double unitsPerSecond) { this.uvScroll = unitsPerSecond; return this; }
+
+    /** Installs or clears the energy-glow pass (null = core ribbon only). */
+    public TrailRenderer glow(GlowSpec spec) { this.glow = spec; return this; }
+    public GlowSpec glow() { return glow; }
 
     public TrailRenderer facing(double x, double y, double z) {
         double l = Math.sqrt(x * x + y * y + z * z);
@@ -261,14 +290,14 @@ public final class TrailRenderer {
 
     private void expire() {
         int n = 0;
-        while (n < points.size() && now - points.get(n).birth > time) n++;
+        while (n < points.size() && now - points.get(n).birth > points.get(n).life) n++;
         if (n > 0) points.subList(0, n).clear();
         int over = points.size() - maxPoints;
         if (over > 0) points.subList(0, over).clear();
     }
 
     private void addPoint(double x, double y, double z, boolean brk) {
-        points.add(new Point(x, y, z, now, brk || pendingBreak));
+        points.add(new Point(x, y, z, now, life, brk || pendingBreak));
         pendingBreak = false;
     }
 
@@ -279,11 +308,32 @@ public final class TrailRenderer {
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
+    /** Which quads a build pass emits. */
+    public enum EmitPass { CORE, GLOW, BOTH }
+
     public int build(double camX, double camY, double camZ, VertexSink sink) {
+        return buildPass(camX, camY, camZ, sink, EmitPass.BOTH);
+    }
+
+    /** Only the core ribbon (no glow quads) — for the depth-written pass. */
+    public int buildCore(double camX, double camY, double camZ, VertexSink sink) {
+        return buildPass(camX, camY, camZ, sink, EmitPass.CORE);
+    }
+
+    /** Only the energy glow — for the no-depth-write overlay pass. */
+    public int buildGlow(double camX, double camY, double camZ, VertexSink sink) {
+        return buildPass(camX, camY, camZ, sink, EmitPass.GLOW);
+    }
+
+    private int buildPass(double camX, double camY, double camZ, VertexSink sink, EmitPass pass) {
         if (destroyed || points.isEmpty()) return 0;
 
         int n = points.size();
-        boolean useTip = hasTip && emitting;
+        // The live tip only attaches while it belongs to the current run: with
+        // a break pending (a new stroke just started over a still-fading old
+        // one) the bright pa=0 tip must not bridge from the old stroke's tail
+        // — that drew a hot streak from the dying ribbon to the new tip.
+        boolean useTip = hasTip && emitting && !pendingBreak;
         if (useTip) {
             Point l = points.get(n - 1);
             double dx = tipX - l.x, dy = tipY - l.y, dz = tipZ - l.z;
@@ -295,7 +345,7 @@ public final class TrailRenderer {
         for (int i = 0; i < n; i++) {
             Point p = points.get(i);
             px[i] = p.x; py[i] = p.y; pz[i] = p.z;
-            pa[i] = (float) Math.min(1.0, Math.max(0.0, (now - p.birth) / time));
+            pa[i] = (float) Math.min(1.0, Math.max(0.0, (now - p.birth) / p.life));
             pb[i] = p.birth;
         }
         if (useTip) { px[n] = tipX; py[n] = tipY; pz[n] = tipZ; pa[n] = 0f; pb[n] = now; }
@@ -305,14 +355,24 @@ public final class TrailRenderer {
         for (int i = 1; i <= total; i++) {
             boolean endOfRun = i == total || (i < n && points.get(i).breakBefore);
             if (endOfRun) {
-                quads += emitRun(start, i - 1, camX, camY, camZ, sink);
+                quads += emitRun(start, i - 1, camX, camY, camZ, sink, pass);
                 start = i;
             }
         }
         return quads;
     }
 
-    private int emitRun(int s, int e, double cx, double cy, double cz, VertexSink sink) {
+    public void fadeOutAll(double fadeSeconds) {
+        if (destroyed || points.isEmpty() || fadeSeconds <= 0) return;
+        for (int i = 0; i < points.size(); i++) {
+            Point p = points.get(i);
+            double pa0 = p.life > 1e-9 ? (now - p.birth) / p.life : 0.0;
+            pa0 = Math.min(1.0, Math.max(0.0, pa0));
+            points.set(i, new Point(p.x, p.y, p.z, now - pa0 * fadeSeconds, fadeSeconds, p.breakBefore));
+        }
+    }
+
+    private int emitRun(int s, int e, double cx, double cy, double cz, VertexSink sink, EmitPass pass) {
         int count = e - s + 1;
         if (count < 2) return 0;
 
@@ -357,10 +417,14 @@ public final class TrailRenderer {
         double totalLen = Math.max(cum[count - 1], 1e-6);
 
         int quads = 0;
+        boolean doGlow = glow != null && pass != EmitPass.CORE;
+        boolean doCore = pass != EmitPass.GLOW;
         for (int k = 0; k < count - 1; k++) {
             int i0 = s + k, i1 = i0 + 1;
             int c0 = colorGradient.evaluate(pa[i0]);
             int c1 = colorGradient.evaluate(pa[i1]);
+            // Fully transparent core colours imply fully transparent glow (the
+            // glow colours derive from the core gradient) — skip the segment.
             if ((c0 >>> 24) == 0 && (c1 >>> 24) == 0) continue;
 
             float u0, u1;
@@ -376,22 +440,72 @@ public final class TrailRenderer {
                 u0 += off; u1 += off;
             }
 
-            float ax = (float) (px[i0] + ox[k] - lx[k] - cx), ay = (float) (py[i0] + oy[k] - ly[k] - cy), az = (float) (pz[i0] + oz[k] - lz[k] - cz);
-            float bx = (float) (px[i0] + ox[k] + lx[k] - cx), by = (float) (py[i0] + oy[k] + ly[k] - cy), bz = (float) (pz[i0] + oz[k] + lz[k] - cz);
-            float dx = (float) (px[i1] + ox[k + 1] + lx[k + 1] - cx), dy = (float) (py[i1] + oy[k + 1] + ly[k + 1] - cy), dz = (float) (pz[i1] + oz[k + 1] + lz[k + 1] - cz);
-            float ex = (float) (px[i1] + ox[k + 1] - lx[k + 1] - cx), ey = (float) (py[i1] + oy[k + 1] - ly[k + 1] - cy), ez = (float) (pz[i1] + oz[k + 1] - lz[k + 1] - cz);
-
-            sink.vertex(ax, ay, az, u0, 0f, c0);
-            sink.vertex(bx, by, bz, u0, 1f, c0);
-            sink.vertex(dx, dy, dz, u1, 1f, c1);
-            sink.vertex(ex, ey, ez, u1, 0f, c1);
-            if (doubleSided) {
-                sink.vertex(ex, ey, ez, u1, 0f, c1);
-                sink.vertex(dx, dy, dz, u1, 1f, c1);
-                sink.vertex(bx, by, bz, u0, 1f, c0);
-                sink.vertex(ax, ay, az, u0, 0f, c0);
+            if (doGlow) {
+                double g0 = glow.widthFactor.evaluate(pa[i0]);
+                double g1 = glow.widthFactor.evaluate(pa[i1]);
+                if (g0 > 1e-3 || g1 > 1e-3) {
+                    float p0 = glow.pulseAmp > 0f ? (float) (1.0 + glow.pulseAmp * glowPulse(u0, now)) : 1f;
+                    float p1 = glow.pulseAmp > 0f ? (float) (1.0 + glow.pulseAmp * glowPulse(u1, now)) : 1f;
+                    int in0 = glowColor(c0, i0, p0, 1f);
+                    int in1 = glowColor(c1, i1, p1, 1f);
+                    if ((in0 >>> 24) != 0 || (in1 >>> 24) != 0) {
+                        int out0 = glowColor(c0, i0, 0.22f, 0.45f);
+                        int out1 = glowColor(c1, i1, 0.22f, 0.45f);
+                        float l0x = (float) (px[i0] + ox[k] - lx[k] * GLOW_INNER - cx);
+                        float l0y = (float) (py[i0] + oy[k] - ly[k] * GLOW_INNER - cy);
+                        float l0z = (float) (pz[i0] + oz[k] - lz[k] * GLOW_INNER - cz);
+                        float l1x = (float) (px[i0] + ox[k] - lx[k] * g0 - cx);
+                        float l1y = (float) (py[i0] + oy[k] - ly[k] * g0 - cy);
+                        float l1z = (float) (pz[i0] + oz[k] - lz[k] * g0 - cz);
+                        float l2x = (float) (px[i1] + ox[k + 1] - lx[k + 1] * g1 - cx);
+                        float l2y = (float) (py[i1] + oy[k + 1] - ly[k + 1] * g1 - cy);
+                        float l2z = (float) (pz[i1] + oz[k + 1] - lz[k + 1] * g1 - cz);
+                        float l3x = (float) (px[i1] + ox[k + 1] - lx[k + 1] * GLOW_INNER - cx);
+                        float l3y = (float) (py[i1] + oy[k + 1] - ly[k + 1] * GLOW_INNER - cy);
+                        float l3z = (float) (pz[i1] + oz[k + 1] - lz[k + 1] * GLOW_INNER - cz);
+                        sink.vertex(l0x, l0y, l0z, u0, 0f, in0);
+                        sink.vertex(l1x, l1y, l1z, u0, 1f, out0);
+                        sink.vertex(l2x, l2y, l2z, u1, 1f, out1);
+                        sink.vertex(l3x, l3y, l3z, u1, 0f, in1);
+                        float r0x = (float) (px[i0] + ox[k] + lx[k] * GLOW_INNER - cx);
+                        float r0y = (float) (py[i0] + oy[k] + ly[k] * GLOW_INNER - cy);
+                        float r0z = (float) (pz[i0] + oz[k] + lz[k] * GLOW_INNER - cz);
+                        float r1x = (float) (px[i0] + ox[k] + lx[k] * g0 - cx);
+                        float r1y = (float) (py[i0] + oy[k] + ly[k] * g0 - cy);
+                        float r1z = (float) (pz[i0] + oz[k] + lz[k] * g0 - cz);
+                        float r2x = (float) (px[i1] + ox[k + 1] + lx[k + 1] * g1 - cx);
+                        float r2y = (float) (py[i1] + oy[k + 1] + ly[k + 1] * g1 - cy);
+                        float r2z = (float) (pz[i1] + oz[k + 1] + lz[k + 1] * g1 - cz);
+                        float r3x = (float) (px[i1] + ox[k + 1] + lx[k + 1] * GLOW_INNER - cx);
+                        float r3y = (float) (py[i1] + oy[k + 1] + ly[k + 1] * GLOW_INNER - cy);
+                        float r3z = (float) (pz[i1] + oz[k + 1] + lz[k + 1] * GLOW_INNER - cz);
+                        sink.vertex(r0x, r0y, r0z, u0, 0f, in0);
+                        sink.vertex(r1x, r1y, r1z, u0, 1f, out0);
+                        sink.vertex(r2x, r2y, r2z, u1, 1f, out1);
+                        sink.vertex(r3x, r3y, r3z, u1, 0f, in1);
+                        quads += 2;
+                    }
+                }
             }
-            quads++;
+
+            if (doCore) {
+                float ax = (float) (px[i0] + ox[k] - lx[k] - cx), ay = (float) (py[i0] + oy[k] - ly[k] - cy), az = (float) (pz[i0] + oz[k] - lz[k] - cz);
+                float bx = (float) (px[i0] + ox[k] + lx[k] - cx), by = (float) (py[i0] + oy[k] + ly[k] - cy), bz = (float) (pz[i0] + oz[k] + lz[k] - cz);
+                float dx = (float) (px[i1] + ox[k + 1] + lx[k + 1] - cx), dy = (float) (py[i1] + oy[k + 1] + ly[k + 1] - cy), dz = (float) (pz[i1] + oz[k + 1] + lz[k + 1] - cz);
+                float ex = (float) (px[i1] + ox[k + 1] - lx[k + 1] - cx), ey = (float) (py[i1] + oy[k + 1] - ly[k + 1] - cy), ez = (float) (pz[i1] + oz[k + 1] - lz[k + 1] - cz);
+
+                sink.vertex(ax, ay, az, u0, 0f, c0);
+                sink.vertex(bx, by, bz, u0, 1f, c0);
+                sink.vertex(dx, dy, dz, u1, 1f, c1);
+                sink.vertex(ex, ey, ez, u1, 0f, c1);
+                if (doubleSided) {
+                    sink.vertex(ex, ey, ez, u1, 0f, c1);
+                    sink.vertex(dx, dy, dz, u1, 1f, c1);
+                    sink.vertex(bx, by, bz, u0, 1f, c0);
+                    sink.vertex(ax, ay, az, u0, 0f, c0);
+                }
+                quads++;
+            }
         }
         return quads;
     }
@@ -401,6 +515,39 @@ public final class TrailRenderer {
         x ^= x >>> 33; x *= 0xc4ceb9fe1a85ec53L;
         x ^= x >>> 33;
         return ((x >>> 11) * (1.0 / (1L << 53))) * 2.0 - 1.0;
+    }
+
+    private static final double GLOW_INNER = 0.95;
+
+    private static double smooth01(double x) {
+        if (x <= 0) return 0;
+        if (x >= 1) return 1;
+        return x * x * (3 - 2 * x);
+    }
+
+    public static double glowPulse(double u, double nowSeconds) {
+        return 0.5 + 0.5 * Math.sin(2.0 * Math.PI * (3.0 * u - 1.2 * nowSeconds));
+    }
+
+    private int glowColor(int core, int index, float alphaMul, float whiteMul) {
+        float a = (core >>> 24) * glow.alphaScale * alphaMul;
+        if (glow.field != null) {
+            double e = glow.field.at(px[index], py[index], pz[index], pa[index]);
+            // Cellular contrast: near-full brightness at cell centres, a dark
+            // floor at the seams — the field shapes the glow instead of just
+            // nudging it.
+            double cell = 0.22 + 0.78 * smooth01((e - 0.18) / 0.54);
+            double k = pa[index] > 0.8f ? (pa[index] - 0.8f) / 0.2f : 0.0;
+            double crumble = 1.0 - k * (0.4 + 0.6 * (1.0 - cell));
+            a *= (float) (cell * crumble);
+        }
+        if (a <= 0f) return 0;
+        if (a > 255f) a = 255f;
+        int w = Math.round(glow.whiteShift * whiteMul * a);
+        int r = Math.min(255, (core >>> 16 & 0xFF) + w);
+        int g = Math.min(255, (core >>> 8 & 0xFF) + w);
+        int b = Math.min(255, (core & 0xFF) + w);
+        return ((int) a << 24) | (r << 16) | (g << 8) | b;
     }
 
     private void ensureCapacity(int n) {

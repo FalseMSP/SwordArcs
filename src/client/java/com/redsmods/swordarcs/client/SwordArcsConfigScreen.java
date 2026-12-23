@@ -81,8 +81,38 @@ public class SwordArcsConfigScreen extends Screen {
             remoteColorBox.setValue(String.format("%06X", c.remoteTrailColor & 0xFFFFFF));
         }).bounds(rightX, top + 104, w, h).build());
 
+        addRenderableWidget(Button.builder(toggleLabel(c.spectacularVfx, "Spectacular VFX"), b -> {
+            c.spectacularVfx = !c.spectacularVfx;
+            ((Button) b).setMessage(toggleLabel(c.spectacularVfx, "Spectacular VFX"));
+            changed();
+        }).bounds(leftX, top + 130, w, h).build());
+
+        EditBox windowBox = new EditBox(this.font, rightX, top + 130, 100, h,
+                Component.literal("Damage window (s)"));
+        windowBox.setMaxLength(6);
+        windowBox.setValue(String.format("%.2f", c.damageWindowSeconds));
+        addRenderableWidget(windowBox);
+
+        addRenderableWidget(Button.builder(Component.literal("Set damage window"), b -> {
+            Double v = parseSeconds(windowBox.getValue().trim());
+            if (v != null) {
+                c.damageWindowSeconds = v;
+                changed();
+            }
+            windowBox.setValue(String.format("%.2f", c.damageWindowSeconds));
+        }).bounds(rightX, top + 156, w, h).build());
+
         addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
-                .bounds(this.width / 2 - w / 2, top + 130, w, h).build());
+                .bounds(this.width / 2 - w / 2, top + 182, w, h).build());
+    }
+
+    private static Double parseSeconds(String s) {
+        try {
+            double v = Double.parseDouble(s);
+            if (v >= 0 && v <= 60) return v;
+        } catch (NumberFormatException ignored) {
+        }
+        return null;
     }
 
     private void changed() {
