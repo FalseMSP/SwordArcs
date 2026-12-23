@@ -5,15 +5,11 @@ import net.fabricmc.loader.api.FabricLoader;
 
 import java.lang.reflect.Method;
 
-/**
- * Runtime bridge to Iris so the custom lightning pipeline behaves correctly with
- * shader packs installed.
- */
 public final class IrisCompat {
     public enum Strategy { AUTO, FALLBACK, CUSTOM }
 
     private static final String API_CLASS_PRIMARY = "net.irisshaders.iris.api.v0.IrisApi";
-    private static final String API_CLASS_FALLBACK = "net.irisshaders.iris.api.IrisApi"; // very old builds
+    private static final String API_CLASS_FALLBACK = "net.irisshaders.iris.api.IrisApi";
 
     private static final boolean IRIS_PRESENT = FabricLoader.getInstance().isModLoaded("iris");
 
@@ -28,7 +24,6 @@ public final class IrisCompat {
     private static volatile Object shadowProgramEntities;
     private static volatile boolean resolved;
 
-    /** Set by {@link #tryAssignPipeline} once the API call has succeeded. */
     private static volatile boolean pipelineAssigned;
 
     private IrisCompat() {}
@@ -72,8 +67,7 @@ public final class IrisCompat {
         Strategy s = strategy;
         if (s == Strategy.CUSTOM) return true;
         if (s == Strategy.FALLBACK) return false;
-        // AUTO: without a pack Iris is transparent; with a pack the pipeline only
-        // renders through Iris if it was accepted by assignPipeline.
+
         return !isShaderPackActive() || pipelineAssigned;
     }
 
@@ -110,7 +104,7 @@ public final class IrisCompat {
                     apiClass = Class.forName(name);
                     break;
                 } catch (Throwable ignored) {
-                    // try the next package layout
+
                 }
             }
             if (apiClass != null) {

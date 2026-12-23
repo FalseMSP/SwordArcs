@@ -26,7 +26,6 @@ public final class SwingVfx {
         applySpectacularStyle(trail, ownerColor, spectacular);
     }
 
-    /** Variant with an explicit style override (used for the ghosted look). */
     public static void applySpectacularStyle(TrailRenderer trail, int ownerColor, boolean enabled) {
         if (trail == null) return;
         if (!enabled) {
@@ -38,7 +37,7 @@ public final class SwingVfx {
             trail.glow(null);
             return;
         }
-        trail.colors(0xFFFFFFFF, ownerColor & 0x00FFFFFF)
+        trail.colors(0xFFFFFFFF, ownerColor & 0x00FFFFFF);
         trail.widthCurve(TrailRenderer.Curve.of(
                 0f, SwordArc.ARC_WIDTH * 1.15f,
                 0.45f, SwordArc.ARC_WIDTH * 0.85f,
@@ -77,13 +76,34 @@ public final class SwingVfx {
     }
 
     public static void addFlash(double x, double y, double z) {
+        addFlash(x, y, z, ownerColor());
+    }
+
+    public static void addParryFlash(double x, double y, double z) {
         if (!spectacular) return;
-        if (FLASHES.size() >= MAX_FLASHES) FLASHES.remove(0);
-        FLASHES.add(new Flash(x, y, z, System.nanoTime(), ownerColor()));
+        FLASHES.add(new Flash(x, y, z, System.nanoTime(), 0xFFFFD700));
+        if (FLASHES.size() > MAX_FLASHES) FLASHES.remove(0);
         ThreadLocalRandom r = ThreadLocalRandom.current();
         for (int i = 0; i < SPARKS_PER_IMPACT; i++) {
-            // Random unit direction with an upward bias: sparks splash up and
-            // out of the impact point, then gravity takes over.
+            double dx = r.nextDouble() * 2 - 1, dy = r.nextDouble() * 2 - 1, dz = r.nextDouble() * 2 - 1;
+            double l = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (l < 1e-6) { dx = 0; dy = 1; dz = 0; l = 1; }
+            double speed = 2.6 + r.nextDouble() * 1.8;
+            addParticle(new Particle(x, y, z,
+                    dx / l * speed, dy / l * speed + 1.2, dz / l * speed,
+                    0.18 + r.nextDouble() * 0.12,
+                    0.03 + r.nextDouble() * 0.02,
+                    5.5, 2.2, 1.0f, 0x00FFFFFF, KIND_SPARK));
+        }
+    }
+
+    private static void addFlash(double x, double y, double z, int color) {
+        if (!spectacular) return;
+        if (FLASHES.size() >= MAX_FLASHES) FLASHES.remove(0);
+        FLASHES.add(new Flash(x, y, z, System.nanoTime(), color));
+        ThreadLocalRandom r = ThreadLocalRandom.current();
+        for (int i = 0; i < SPARKS_PER_IMPACT; i++) {
+
             double dx = r.nextDouble() * 2 - 1, dy = r.nextDouble() * 2 - 1, dz = r.nextDouble() * 2 - 1;
             double l = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (l < 1e-6) { dx = 0; dy = 1; dz = 0; l = 1; }
@@ -180,11 +200,11 @@ public final class SwingVfx {
             double t = age / FLASH_SECONDS;
             if (t >= 1.0) { fit.remove(); continue; }
             if (t < 0.0) continue;
-            double scale = 0.35 + 1.05 * Math.sqrt(t);          // 0.35 -> 1.4 blocks
+            double scale = 0.35 + 1.05 * Math.sqrt(t);
             float alpha = (float) (1.0 - t);
-            alpha *= alpha;                                     // ease-out fade
+            alpha *= alpha;
             int halo = ((int) (alpha * 255 * 0.55f) << 24) | (f.color & 0x00FFFFFF);
-            int core = ((int) (alpha * 255 * 0.9f) << 24) | 0x00FFFFFF; // white-hot centre
+            int core = ((int) (alpha * 255 * 0.9f) << 24) | 0x00FFFFFF;
             billboard(sink, camX, camY, camZ, f.x, f.y, f.z, (float) (scale * 0.5), halo);
             billboard(sink, camX, camY, camZ, f.x, f.y, f.z, (float) (scale * 0.5 * 0.45), core);
         }
@@ -202,7 +222,7 @@ public final class SwingVfx {
             }
             float t = (float) (p.age / p.life);
             float alpha = (float) Math.pow(1.0 - t, 1.5) * p.baseAlpha;
-            // Sparks shrink as they die; embers swell slightly like burning motes.
+
             float half = (float) (p.size * (p.kind == KIND_SPARK ? 1f - 0.6f * t : 0.7f + 0.6f * t));
             int argb = ((int) (alpha * 255f) << 24) | (p.color & 0x00FFFFFF);
             billboard(sink, camX, camY, camZ, p.x, p.y, p.z, half, argb);
@@ -211,7 +231,6 @@ public final class SwingVfx {
 
     private static long frameDeltaNanos;
 
-    // billboard representation
     private static void billboard(TrailRenderer.VertexSink sink, double camX, double camY, double camZ,
                                   double x, double y, double z, float half, int argb) {
         double rx = -(camZ - z), rz = (camX - x);

@@ -40,10 +40,9 @@ import java.util.Optional;
 import java.util.Set;
 
 public final class SwordArc {
-    // experimental variant modification
+
     public static double SENSITIVITY_LOWER = 1.0;
 
-    // attack ALL mobs in arc vs first
     public static boolean ARC_DAMAGE_ALL = false;
 
     public static double ARC_LIFETIME = 0.35;
@@ -73,7 +72,10 @@ public final class SwordArc {
 
     public static double DAMAGE_WINDOW_SECONDS = 0.5;
 
-    // Multiplayer: remote sword trails (server relay required to see others')
+    public static boolean PARRY_ENABLED = true;
+    public static boolean PARRY_FOREGROUND_TRAILS = true;
+    public static boolean PARRY_REPLAY_INSTANT = true;
+
     private static boolean remoteTrailsEnabled = true;
     private static int remoteTrailColor = 0xFF38D9FF;
 
@@ -141,12 +143,13 @@ public final class SwordArc {
             damageWindowOpen = false;
             damagedThisArc.clear();
             lastStrokeHead = null;
+            lastParryStrokeHead = null;
             follow = null;
             if (offhand != null) {
                 SwordTrailFollow.unbind(offhand);
                 offhand = null;
             }
-            // v3: FX from the previous world must not carry into the new one.
+
             com.redsmods.swordarcs.client.net.SwingVfx.clearFx();
             trail.time(ARC_LIFETIME);
             trail.clear();
@@ -179,9 +182,7 @@ public final class SwordArc {
                 && mc.mouseHandler.isMouseGrabbed()
                 && mc.options.keyAttack.isDown();
         if (com.redsmods.swordarcs.client.flashback.FlashbackCompat.replayGatesInput()) {
-            // A Flashback replay is open: the mouse belongs to the editor camera,
-            // not to a player — live arcs must not start and fake entities must
-            // not be attacked by the viewer's clicks.
+
             if (dragging) {
                 dragging = false;
                 endArc();
@@ -203,7 +204,9 @@ public final class SwordArc {
         }
         if (now) {
             if (pressConsumed) return;
-            if (mc.hitResult instanceof EntityHitResult) {
+            EntityHitResult entityHit = mc.hitResult instanceof EntityHitResult
+                    ? (EntityHitResult) mc.hitResult : null;
+            if (entityHit != null && !isParryStrokeStart(entityHit)) {
                 pressConsumed = true;
                 return;
             }
@@ -213,6 +216,21 @@ public final class SwordArc {
             dragging = false;
             endArc();
         }
+    }
+
+    /**
+     * While a parry window is open the victim must be able to start a
+     * counter-stroke even though the crosshair rests on the attacker: the
+     * pinned arc is pulled to ~1.35 blocks in front of the victim with the
+     * attacker's body right behind it, so the pick ray nearly always lands
+     * on the attacker and the press would otherwise be consumed as a plain
+     * click-attack — making the slice impossible in the natural motion.
+     */
+    private static boolean isParryStrokeStart(EntityHitResult hit) {
+        Entity target = hit.getEntity();
+        return target != null
+                && com.redsmods.swordarcs.client.net.ParrySystem.windowOpen()
+                && com.redsmods.swordarcs.client.net.ParrySystem.parryTarget() == target.getId();
     }
 
     private static void tickDamageWindow() {
@@ -229,8 +247,10 @@ public final class SwordArc {
         damagedThisArc.clear();
         firstHitDone = false;
         lastStrokeHead = null;
+        lastParryStrokeHead = null;
         arcStartNanos = System.nanoTime();
         damageWindowOpen = DAMAGE_WINDOW_SECONDS > 0;
+        com.redsmods.swordarcs.client.net.ParrySystem.beginStroke();
         updateWindowStyling();
         trail.time(MAX_ARC_SECONDS);
         trail.setEmitting(true);
@@ -241,6 +261,7 @@ public final class SwordArc {
         trail.setEmitting(false);
         trail.fadeOutAll(ARC_LIFETIME);
         damageWindowOpen = false;
+        lastParryStrokeHead = null;
         updateWindowStyling();
     }
 
@@ -294,9 +315,14 @@ public final class SwordArc {
         float pitchOff = Mth.clamp(arcPitch - mc.player.getXRot(), -MAX_ARC_OFFSET_PITCH, MAX_ARC_OFFSET_PITCH);
         Vec3 direction = viewVector(mc.player.getXRot() + pitchOff, mc.player.getYRot() + yawOff);
         Vec3 eye = mc.player.getEyePosition(partialTick);
-        scanStroke(mc, eye.add(direction.scale(mc.player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE))));
-        return eye.add(direction.scale(mc.player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE)));
+        Vec3 head = eye.add(direction.scale(mc.player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE)));
+        scanStroke(mc, head);
+        com.redsmods.swordarcs.client.net.ParrySystem.onStrokeSegment(eye, lastParryStrokeHead, head);
+        lastParryStrokeHead = head;
+        return head;
     }
+
+    private static Vec3 lastParryStrokeHead;
 
     public static boolean isPoleWeapon(ItemStack stack) {
         return stack != null && !stack.isEmpty()
@@ -330,19 +356,16 @@ public final class SwordArc {
         thrustStartNanos = now;
         thrustActive = true;
         thrustHitDone = false;
-        // The stab is the hit: the damage sweep follows the full forward motion
-        // of the IK target, seeded just in front of the face, so anything the
-        // stab passes through — including point-blank targets — is struck,
-        // not only the band beyond the guard tip.
+
         lastThrustTip = eye.add(dir.scale(0.35));
         damagedThisArc.clear();
         trail.time(MAX_ARC_SECONDS);
         trail.setEmitting(true);
         trail.breakTrail();
+        com.redsmods.swordarcs.client.net.ParrySystem.beginStroke();
         return true;
     }
 
-    /** IK target: the spear TIP rides the crosshair ray; the held item extends from the hand toward it. */
     private static Vec3 poleTipTarget(float partialTick) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || !isPolePose()) return null;
@@ -354,7 +377,6 @@ public final class SwordArc {
         return eye.add(dir.scale(dist)).add(0.0, -POLE_TIP_DROP, 0.0);
     }
 
-    /** Off-hand IK target: a grip point on the solved spear shaft ("holding up the top bit"). */
     private static Vec3 offhandTarget(float partialTick) {
         if (follow == null) return null;
         Vec3 hand = follow.solvedHandWorld(150_000_000L);
@@ -363,7 +385,6 @@ public final class SwordArc {
         return hand.add(tip.subtract(hand).scale(OFFHAND_GRIP_FRACTION));
     }
 
-    /** Tip position for damage/trail: the guard point plus the thrust extension along the view. */
     private static Vec3 poleTipAt(Minecraft mc, double extend) {
         Vec3 eye = mc.player.getEyePosition(1.0f);
         Vec3 dir = viewVector(mc.player.getXRot(), mc.player.getYRot());
@@ -371,7 +392,6 @@ public final class SwordArc {
                 .add(0.0, -POLE_TIP_DROP, 0.0);
     }
 
-    /** Thrust extension envelope: slight windback, sharp lunge out, smooth return. */
     private static double thrustExtendAt(double seconds) {
         double span = Math.max(0.0, thrustPeak - POLE_TIP_GUARD_BLOCKS);
         if (seconds <= THRUST_OUT_SECONDS) {
@@ -421,7 +441,6 @@ public final class SwordArc {
         Vec3 eye = mc.player.getEyePosition(1.0f);
         AABB sweepBox = new AABB(from, to).inflate(TIP_HIT_TOLERANCE + 0.1);
 
-        // Order hits along the stab path: the tip strikes what it reaches first.
         record Slice(double t, Entity target, Vec3 point) {}
         List<Slice> slices = new ArrayList<>();
 
@@ -435,9 +454,7 @@ public final class SwordArc {
                 BlockHitResult wall = level.clip(new ClipContext(eye, p,
                         ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
                 if (wall.getType() != HitResult.Type.MISS) break;
-                // Flash where the stab actually entered the hitbox, not deep
-                // inside it — the entry surface faces the camera and sits in
-                // front of the entity's model.
+
                 Vec3 entry = box.clip(eye, p).orElse(p);
                 slices.add(new Slice(from.distanceToSqr(p), entity, entry));
                 break;
@@ -508,7 +525,7 @@ public final class SwordArc {
         if (from == null || from.distanceToSqr(head) < 1.0e-8) return;
         if (!ARC_DAMAGE_ALL && firstHitDone) return;
         if (mc.player.isSpectator()) return;
-        // Issue #3: after the damage window closes the sweep is visual only.
+
         if (DAMAGE_WINDOW_SECONDS > 0 && !damageWindowOpen) return;
 
         Level level = mc.level;
@@ -599,7 +616,6 @@ public final class SwordArc {
         }
     }
 
-    /** Overlay type for the energy glow + impact flashes (no depth write); null when unavailable. */
     public static RenderType arcGlowTypeForCompat() {
         return arcGlowType;
     }
@@ -633,27 +649,18 @@ public final class SwordArc {
         return dragging;
     }
 
-    // ---------------------------------------------------- Flashback compat ---
+    public static boolean parryEnabled() {
+        return PARRY_ENABLED;
+    }
 
-    /**
-     * Anchor snapshot for the Flashback recorder (called once per rendered
-     * frame while a recording is active). Returns exactly what
-     * {@link #anchor(float)} returns — null whenever no arc/thrust is live.
-     * A second call within the same frame is harmless: scanStroke early-returns
-     * because lastStrokeHead already equals the new head.
-     */
     public static Vec3 anchorForCompat(float partialTick) {
         return computeAnchor(partialTick);
     }
 
-    /** Trail style used by the replay renderer in FlashbackCompat. */
     public static TrailManager.Style arcStyleForCompat() {
         return arcStyle;
     }
 
-    // ------------------------------------------------- multiplayer trails ---
-
-    /** True when remote trails should be sent and rendered. */
     public static boolean remoteTrailsEnabled() {
         return remoteTrailsEnabled;
     }
@@ -665,7 +672,6 @@ public final class SwordArc {
         }
     }
 
-    /** Colour of other players' trails (they render in their owner's hue locally). */
     public static int remoteTrailColor() {
         return remoteTrailColor;
     }
@@ -677,8 +683,7 @@ public final class SwordArc {
     public static void setSpectacularVfx(boolean enabled) {
         com.redsmods.swordarcs.client.net.SwingVfx.setSpectacular(enabled);
         if (!enabled) com.redsmods.swordarcs.client.net.SwingVfx.clearFx();
-        // Re-style the local trail for the current window state; remote and
-        // replay trails pick the style up next packet / rebuild.
+
         updateWindowStyling();
     }
 }

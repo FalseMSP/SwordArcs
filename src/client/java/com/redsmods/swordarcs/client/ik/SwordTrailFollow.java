@@ -92,7 +92,6 @@ public final class SwordTrailFollow {
 
     public static void setDebug(boolean enabled) { debug = enabled; }
 
-    /** Current debug-logging switch (shared by the remote-arc net classes). */
     public static boolean debug() { return debug; }
 
     private static volatile boolean debugTargetMarkers = true;
@@ -512,35 +511,21 @@ public final class SwordTrailFollow {
             return this;
         }
 
-        /**
-         * Lets the first chain part's pivot slide (in blocks, world scale) toward the
-         * target after the IK solve. Needed because a one-bone arm chain holds the tip
-         * at a rigid distance from the shoulder: without the slide the thrust target
-         * barely moves the rendered weapon.
-         */
         public FollowBinding armExtend(double maxBlocks) {
             this.pivotShiftEnabled = maxBlocks > 0.0;
             this.pivotShiftMaxBlocks = Math.max(0.0, maxBlocks);
             return this;
         }
 
-        /**
-         * World-space direction the held shaft should point down (polearm
-         * "tip on the crosshair" mode). {@code targetSource} bindings get no trail
-         * tangent, so without this the wrist pass never runs and the weapon would
-         * keep its vanilla hold angle instead of aiming at the target.
-         */
         public FollowBinding shaftAim(Supplier<Vec3> shaftDirWorldSource) {
             this.shaftAimWorldSource = shaftDirWorldSource;
             return this;
         }
 
-        /** World-space hand position of the last successful solve (null if stale). */
         public Vec3 solvedHandWorld(long maxAgeNanos) {
             return fresh(solvedHandWorld, maxAgeNanos);
         }
 
-        /** World-space weapon-tip position of the last successful solve (null if stale). */
         public Vec3 solvedTipWorld(long maxAgeNanos) {
             return fresh(solvedTipWorld, maxAgeNanos);
         }
@@ -549,7 +534,6 @@ public final class SwordTrailFollow {
             return v != null && System.nanoTime() - solvedNanos < maxAgeNanos ? v : null;
         }
 
-        /** Undoes this binding's previous-frame pivot slide (see {@link #armExtend}). */
         private void undoPivotShift(PoseMath.PoseCarrier armPart) {
             if (!pivotShifted || armPart == null) return;
             if (shiftedPivotUnits == null
@@ -558,14 +542,6 @@ public final class SwordTrailFollow {
             pivotShifted = false;
         }
 
-        /**
-         * Slides the first chain bone's pivot toward the target by the solve residual,
-         * clamped to {@link #pivotShiftMaxBlocks}. The IK chain pins the tip at a rigid
-         * distance from its root joint; without this slide an out-of-reach target can
-         * only orbit the tip around the shoulder, never lunge forward.
-         *
-         * @return the applied shift in blocks (model space), {@link IKVec3#ZERO} if none
-         */
         private IKVec3 applyPivotShift(PoseMath.PoseCarrier armPart, IKVec3 targetModel, IKVec3 landedModel) {
             if (!pivotShiftEnabled || armPart == null) return IKVec3.ZERO;
             IKVec3 residual = targetModel.sub(landedModel);

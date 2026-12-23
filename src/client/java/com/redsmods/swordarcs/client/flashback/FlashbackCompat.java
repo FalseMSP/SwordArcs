@@ -19,6 +19,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.util.Util;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.HumanoidArm;
@@ -56,7 +57,6 @@ public final class FlashbackCompat {
     private static volatile boolean payloadCtorResolved;
     private static volatile boolean recordWarned;
 
-    /** Samples buffered this recording tick: {flags, x, y, z} quadruples. */
     private static final List<float[]> recordSamples = new ArrayList<>();
     private static boolean lastFlushActive;
 
@@ -66,7 +66,7 @@ public final class FlashbackCompat {
     private static SwordTrailFollow.FollowBinding replayOffhand;
     private static LivingEntity replayEntity;
     private static int replayEntityId = Integer.MIN_VALUE;
-    private static int replayMode; // 0 off, 1 blade, 2 pole
+    private static int replayMode;
     private static Vec3 replayPoleTip;
     private static long lastVisualMillis = Long.MIN_VALUE;
     private static long lastFadeVisualMillis = Long.MIN_VALUE;
@@ -78,11 +78,11 @@ public final class FlashbackCompat {
     private FlashbackCompat() {}
 
     public static void init() {
-        // Registering the clientbound payload type is harmless without Flashback
-        // (nobody sends it then); it is required for Flashback's replay codec to
-        // encode/decode arc traces written into the replay stream.
+
         PayloadTypeRegistry.clientboundPlay().register(
                 SwordArcsArcTrace.TYPE, SwordArcsArcTrace.STREAM_CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(
+                SwordArcsParry.TYPE, SwordArcsParry.STREAM_CODEC);
         ClientPlayNetworking.registerGlobalReceiver(SwordArcsArcTrace.TYPE, (payload, context) -> {
             if (!isInReplay()) return;
             try {
@@ -90,6 +90,10 @@ public final class FlashbackCompat {
             } catch (Throwable t) {
                 once("failed to apply replay arc trace", t);
             }
+        });
+        ClientPlayNetworking.registerGlobalReceiver(SwordArcsParry.TYPE, (payload, context) -> {
+            if (!isInReplay()) return;
+            applyReplayParry(payload);
         });
         LevelRenderEvents.COLLECT_SUBMITS.register(FlashbackCompat::onCollect);
         ClientTickEvents.END_CLIENT_TICK.register(client -> onEndTick());
@@ -101,7 +105,6 @@ public final class FlashbackCompat {
         return "Flashback detected — arcs, thrusts and polearm poses of the recording player are captured into replays";
     }
 
-    /** True while a Flashback replay is open — live strikes must be inert then. */
     public static boolean replayGatesInput() {
         return FLASHBACK_PRESENT && isInReplay();
     }
@@ -115,7 +118,6 @@ public final class FlashbackCompat {
         }
     }
 
-    /** Samples this frame's trail anchor + pose flags while recording. */
     private static void sampleFrame() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) return;
@@ -124,10 +126,6 @@ public final class FlashbackCompat {
         if (SwordArc.isPolePose()) flags |= SwordArcsArcTrace.FLAG_POSE_POLE;
         else if (SwordArc.isDragging()) flags |= SwordArcsArcTrace.FLAG_POSE_BLADE;
 
-        // Sample the pose target whenever a pose is live — for pole weapons this
-        // is the IK target (guard position or thrust tip), which the replay
-        // needs even while no trail is drawn (a bare guard leaves no line).
-        // The EMIT flag is separate: the live trail only draws during strokes.
         Vec3 pos = flags != 0 ? SwordArc.anchorForCompat(
                 mc.getDeltaTracker().getGameTimeDeltaPartialTick(false)) : null;
         if (pos != null && SwordArc.trail().isEmitting()) flags |= SwordArcsArcTrace.FLAG_EMIT;
@@ -144,11 +142,6 @@ public final class FlashbackCompat {
         }
     }
 
-    /**
-     * Flushes this tick's samples into the replay as one payload packet. Only
-     * ticks where something was live (or the first tick after) are written, so
-     * idle stretches cost nothing in the replay file.
-     */
     private static void flushRecordTick() {
         boolean active = false;
         for (float[] s : recordSamples) {
@@ -159,9 +152,7 @@ public final class FlashbackCompat {
         }
         try {
             if (recordSamples.isEmpty()) {
-                // No frames rendered this tick (minimized, world load): if the
-                // last flush was live, send one idle sample so the replayed
-                // trail stops emitting and fades instead of hanging mid-air.
+
                 if (lastFlushActive) {
                     writeTrace(List.of(new float[] {0f, 0f, 0f, 0f}));
                     lastFlushActive = false;
@@ -176,6 +167,52 @@ public final class FlashbackCompat {
             recordSamples.clear();
         }
     }
+
+    private static void applyReplayParry(SwordArcsParry parry) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) return;
+
+        double rollback = SwordArc.PARRY_REPLAY_INSTANT ? parry.rollbackSeconds() : 0.0;
+
+        TrailRenderer victimTrail = replayTrailOf(parry.victimId());
+        if (victimTrail != null) victimTrail.rewind(rollback);
+
+        com.redsmods.swordarcs.client.net.SwingVfx.addParryFlash(
+                parry.sliceX(), parry.sliceY(), parry.sliceZ());
+
+        TrailRenderer attackerTrail = replayTrailOf(parry.attackerId());
+        if (attackerTrail != null) {
+            if (rollback > 0) attackerTrail.rewind(rollback);
+            attackerTrail.breakTrail();
+            attackerTrail.setEmitting(false);
+            attackerTrail.fadeOutAll(SwordArc.ARC_LIFETIME * 0.6);
+        }
+    }
+
+    private static TrailRenderer replayTrailOf(int entityId) {
+        if (replayEntityId == entityId) return replayTrail;
+        return com.redsmods.swordarcs.client.net.RemoteArcRenderer.trailOf(entityId);
+    }
+
+    private static TrailRenderer makeReplayTrail() {
+        TrailRenderer t = new TrailRenderer()
+                .time(SwordArc.ARC_LIFETIME)
+                .minVertexDistance(SwordArc.MIN_VERTEX_DISTANCE)
+                .widthCurve(TrailRenderer.Curve.of(
+                        0f, SwordArc.ARC_WIDTH,
+                        0.55f, SwordArc.ARC_WIDTH * 0.8f,
+                        1f, SwordArc.ARC_WIDTH * 0.12f))
+                .colors(0xFFFFFFFF, (SwordArc.ARC_COLOR & 0x00FFFFFF) | 0x55000000)
+                .alignment(TrailRenderer.Alignment.VIEW)
+                .autodestruct(false);
+        com.redsmods.swordarcs.client.net.SwingVfx.applySpectacularStyle(t, SwordArc.ARC_COLOR);
+
+        t.projector(replayPull::project);
+        return t;
+    }
+
+    private static final com.redsmods.swordarcs.client.net.RemoteArcRenderer.Pull replayPull =
+            new com.redsmods.swordarcs.client.net.RemoteArcRenderer.Pull();
 
     private static void writeTrace(List<float[]> samples) {
         Object recorder = activeRecorder();
@@ -202,6 +239,18 @@ public final class FlashbackCompat {
         }
     }
 
+    public static void writeParry(SwordArcsParry parry) {
+        Object recorder = activeRecorder();
+        if (recorder == null) return;
+        Packet<?> packet = newPayloadPacket(parry);
+        if (packet == null) return;
+        try {
+            mWritePacketAsync.invoke(recorder, packet, ConnectionProtocol.PLAY);
+        } catch (Throwable t) {
+            once("failed to write parry into replay", t);
+        }
+    }
+
     private static void applyReplayBlob(byte[] blob) throws IOException {
         DataInputStream in = new DataInputStream(new ByteArrayInputStream(blob));
         int count = in.readInt();
@@ -216,8 +265,7 @@ public final class FlashbackCompat {
         if (lastVisualMillis != Long.MIN_VALUE) {
             long delta = now - lastVisualMillis;
             if (delta < -250L) {
-                // Scrubbed backwards on the timeline: previously received trail
-                // points are from the future — drop them and rebuild from here.
+
                 replayTrail.clear();
                 replayTrail.breakTrail();
             } else {
@@ -235,19 +283,14 @@ public final class FlashbackCompat {
             float y = in.readFloat();
             float z = in.readFloat();
             lastFlags = flags;
-            // Pose channel: keep the polearm IK target fresh whenever a pole
-            // pose is live (guard included), not just while the trail draws.
+
             if ((flags & SwordArcsArcTrace.FLAG_POSE_POLE) != 0
                     && (x != 0f || y != 0f || z != 0f)) {
                 replayPoleTip = new Vec3(x, y, z);
             }
             boolean emit = (flags & SwordArcsArcTrace.FLAG_EMIT) != 0;
             if (wasEmitting && !emit) {
-                // End of stroke: the live trail breaks on release; match it so
-                // the replayed line does not stretch into the fade, and fade
-                // every point out on its own per-point window — old strokes
-                // keep dying on schedule even when the replayed player starts
-                // a new stroke while the previous one is still fading.
+
                 replayTrail.setEmitting(false);
                 replayTrail.breakTrail();
                 replayTrail.fadeOutAll(SwordArc.ARC_LIFETIME);
@@ -258,14 +301,12 @@ public final class FlashbackCompat {
             replayTrail.update(dtPerSample, x, y, z);
         }
         configureReplayBinding(lastFlags);
-        // Mirror the live trail lifetime: while a stroke is live the whole
-        // sweep stays drawn (MAX_ARC_SECONDS), on release it fades (ARC_LIFETIME).
+
         replayTrail.time((lastFlags & SwordArcsArcTrace.FLAG_EMIT) != 0
                 ? SwordArc.MAX_ARC_SECONDS
                 : SwordArc.ARC_LIFETIME);
     }
 
-    /** Resolves the recorded local player's fake entity in the replay world. */
     private static boolean bindReplayEntity(Minecraft mc) {
         Integer id = replayLocalPlayerId();
         if (id == null) return false;
@@ -288,27 +329,6 @@ public final class FlashbackCompat {
         return true;
     }
 
-    /**
-     * Same look as the live arc trail, restyled by SwingVfx: the hot-core
-     * gradient and slash-silhouette width curve on the one continuous ribbon.
-     * Falls back to the plain look when the style toggle is off.
-     */
-    private static TrailRenderer makeReplayTrail() {
-        TrailRenderer t = new TrailRenderer()
-                .time(SwordArc.ARC_LIFETIME)
-                .minVertexDistance(SwordArc.MIN_VERTEX_DISTANCE)
-                .widthCurve(TrailRenderer.Curve.of(
-                        0f, SwordArc.ARC_WIDTH,
-                        0.55f, SwordArc.ARC_WIDTH * 0.8f,
-                        1f, SwordArc.ARC_WIDTH * 0.12f))
-                .colors(0xFFFFFFFF, (SwordArc.ARC_COLOR & 0x00FFFFFF) | 0x55000000)
-                .alignment(TrailRenderer.Alignment.VIEW)
-                .autodestruct(false);
-        com.redsmods.swordarcs.client.net.SwingVfx.applySpectacularStyle(t, SwordArc.ARC_COLOR);
-        return t;
-    }
-
-    /** Switches the IK binding between polearm / blade / idle, as recorded. */
     private static void configureReplayBinding(int lastFlags) {
         if (replayFollow == null || replayEntity == null) return;
         ItemStack stack = replayEntity.getMainHandItem();
@@ -356,7 +376,6 @@ public final class FlashbackCompat {
         return replayMode == MODE_POLE ? replayPoleTip : null;
     }
 
-    /** Grip point between the solved hand and tip — same fraction as live. */
     private static Vec3 offhandTarget(float partialTick) {
         if (replayFollow == null || replayMode != MODE_POLE) return null;
         Vec3 hand = replayFollow.solvedHandWorld(150_000_000L);
@@ -377,12 +396,7 @@ public final class FlashbackCompat {
         if (IrisCompat.isRenderingShadowPass()) return;
         RenderType renderType = replayStyle.renderType().get();
         if (renderType == null) return;
-        // Advance the fade clock every rendered frame while no samples are
-        // arriving (post-stroke fade, pauses, packet gaps): update() with
-        // emitting=true would overwrite the tip, so mid-stroke the packet
-        // cadence alone advances the clock — fresh points don't visibly fade.
-        // Deltas come from Flashback's visual clock so the fade freezes with
-        // the world during pauses, like every other replay visual.
+
         if (!replayTrail.isEmitting()) {
             long now = visualMillis();
             if (lastFadeVisualMillis != Long.MIN_VALUE) {
@@ -395,6 +409,10 @@ public final class FlashbackCompat {
         }
         Vec3 cam = ctx.levelState().cameraRenderState.pos;
         final double cx = cam.x, cy = cam.y, cz = cam.z;
+
+        if (replayEntity != null) {
+            replayPull.update(replayEntity, replayTrail);
+        }
         RenderType glowType = replayTrail.glow() != null
                 ? com.redsmods.swordarcs.client.net.SwingVfx.glowRenderType() : null;
         if (glowType != null) {
@@ -477,13 +495,7 @@ public final class FlashbackCompat {
         return Util.getMillis();
     }
 
-    /**
-     * Builds the vanilla custom-payload packet that wraps an arc trace. The
-     * constructor shape differs across mappings, so it is located
-     * reflectively from the payload class's own interfaces: the single
-     * parameter that is a supertype of our payload record.
-     */
-    private static Packet<?> newPayloadPacket(SwordArcsArcTrace payload) {
+    private static Packet<?> newPayloadPacket(CustomPacketPayload payload) {
         if (!payloadCtorResolved) {
             synchronized (FlashbackCompat.class) {
                 if (!payloadCtorResolved) {

@@ -20,7 +20,7 @@ public abstract class PlayerSwingMixin {
             cir.setReturnValue(false);
             return;
         }
-        // Let block breaking through if you want to keep mining
+
         if (hitResult != null && hitResult.getType() == HitResult.Type.BLOCK) return;
 
         cir.setReturnValue(false);

@@ -18,36 +18,15 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Server-side relay for multiplayer sword trails. Clients that support the
- * protocol upload one arc-trace packet per client tick while a swing is live;
- * the server validates the payload, stamps the verified sender's entity id
- * and relays it to every player tracking the sender that can receive the
- * channel.
- *
- * <p>Validation is defensive: the blob is untrusted data. Sample counts,
- * packet rate and inter-sample distances are capped so a malicious client
- * cannot flood bandwidth or smuggle absurd geometry into other clients'
- * renderers. The sender identity is never taken from the packet — it comes
- * from the server's own connection state.
- */
 public final class ArcTraceRelay {
     private static final Logger LOGGER = LoggerFactory.getLogger("swordarcs");
 
-    /** Server-side switch: set false to stop relaying (clients degrade to local-only arcs). */
     public static volatile boolean relayEnabled = true;
 
-    /** Max bytes of a blob that will be relayed (sample cap included in the count). */
     private static final int MAX_BLOB_BYTES = SwordArcsNet.MAX_SAMPLES_PER_PACKET * 16;
 
-    /**
-     * A sample further than this from the sender's position drops the whole
-     * packet: no vanilla reach legitimately puts a sword tip 32 blocks from
-     * its owner.
-     */
     private static final double MAX_TIP_DISTANCE_SQR = 32.0 * 32.0;
 
-    /** Minimum spacing between accepted packets (protocol is one per 50ms client tick). */
     private static final long MIN_PACKET_SPACING_MILLIS = 40;
 
     private ArcTraceRelay() {}
@@ -63,7 +42,6 @@ public final class ArcTraceRelay {
         LOGGER.info("[SwordArcs] arc-trace relay ready (remote sword trails synchronised)");
     }
 
-    /** True if the given player's client declared it can receive arc traces. */
     public static boolean clientSupports(ServerPlayer player) {
         return ServerPlayNetworking.canSend(player, SwordArcsNet.Remote.TYPE);
     }
@@ -85,11 +63,6 @@ public final class ArcTraceRelay {
         }
     }
 
-    /**
-     * Re-reads the blob sample by sample, enforcing the caps; returns the
-     * canonical bytes to relay, or null when the payload is malformed,
-     * oversize or implausible.
-     */
     private static byte[] sanitise(byte[] blob, ServerPlayer sender) {
         if (blob == null || blob.length < 4 || blob.length > MAX_BLOB_BYTES) return null;
 
@@ -102,8 +75,6 @@ public final class ArcTraceRelay {
         }
         if (count < 0 || count > SwordArcsNet.MAX_SAMPLES_PER_PACKET) return null;
 
-        // Re-encode rather than pass through: guarantees the relayed bytes
-        // match the documented format exactly.
         ByteArrayOutputStream out = new ByteArrayOutputStream(4 + count * 16);
         DataOutputStream dos = new DataOutputStream(out);
         try {
@@ -118,10 +89,7 @@ public final class ArcTraceRelay {
                         | SwordArcsNet.FLAG_POSE_BLADE)) == 0;
                 if (idle) {
                     if (x != 0f || y != 0f || z != 0f) return null;
-                    // Idle stop markers carry no position and are exempt
-                    // from the distance check: they are always (0,0,0) by
-                    // construction, and the sender's actual position is
-                    // irrelevant to them.
+
                 } else {
                     double dx = x - sender.getX();
                     double dy = y - sender.getY();
@@ -133,22 +101,15 @@ public final class ArcTraceRelay {
                 dos.writeFloat(y);
                 dos.writeFloat(z);
             }
-            if (in.available() != 0) return null; // trailing garbage
+            if (in.available() != 0) return null;
         } catch (IOException e) {
             return null;
         }
         return out.toByteArray();
     }
 
-    // ------------------------------------------------ rate limiting ---
-
     private static final Map<UUID, Long> lastAcceptedMillis = new ConcurrentHashMap<>();
 
-    /**
-     * The trace protocol sends at most one packet per client tick (50ms);
-     * anything faster than {@value #MIN_PACKET_SPACING_MILLIS}ms apart is
-     * flooding and gets silently dropped.
-     */
     private static boolean rateOk(ServerPlayer sender) {
         long now = System.currentTimeMillis();
         Long last = lastAcceptedMillis.get(sender.getUUID());
@@ -157,12 +118,10 @@ public final class ArcTraceRelay {
         return true;
     }
 
-    /** Forgets a player's rate slot (call on disconnect to keep the map small). */
     public static void forget(UUID playerId) {
         lastAcceptedMillis.remove(playerId);
     }
 
-    /** Identifier of the clientbound channel (used for capability logging). */
     public static Identifier clientChannelId() {
         return SwordArcsNet.Remote.TYPE.id();
     }

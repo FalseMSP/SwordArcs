@@ -3,11 +3,9 @@ package com.redsmods.swordarcs.client.net;
 public final class VoronoiEnergyField {
     private VoronoiEnergyField() {}
 
-    /** Edge length of one Voronoi cell, in blocks. */
     public static final double CELL_SIZE = 0.45;
     static final double GAP_SPAN = 0.33;
 
-    /** How far the whole cell lattice drifts per second, along a fixed diagonal. */
     private static final double DRIFT_SPEED = 0.5;
     private static final double DRIFT_X = 0.58, DRIFT_Y = 0.58, DRIFT_Z = 0.58;
     private static final double JITTER = 0.30;
@@ -30,15 +28,15 @@ public final class VoronoiEnergyField {
                     double py = (gy + cy) + 0.5 + jitter(gx + cx, gy + cy, gz + cz, 1);
                     double pz = (gz + cz) + 0.5 + jitter(gx + cx, gy + cy, gz + cz, 2);
                     double dx = sx * inv - px, dy = sy * inv - py, dz = sz * inv - pz;
-                    // Distances in cell units so the normaliser is cell-sized.
+
                     double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
                     if (d < f1) { f2 = f1; f1 = d; }
                     else if (d < f2) { f2 = d; }
                 }
             }
         }
-        double gap = (f2 - f1) * CELL_SIZE; // back to blocks
-        double v = 1.0 - gap / GAP_SPAN;    // gap 0 (boundary) -> 0; gap SPAN -> 1
+        double gap = (f2 - f1) * CELL_SIZE;
+        double v = 1.0 - gap / GAP_SPAN;
         return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
     }
 
@@ -51,7 +49,7 @@ public final class VoronoiEnergyField {
         h ^= h >>> 33; h *= 0xff51afd7ed558ccdL;
         h ^= h >>> 33; h *= 0xc4ceb9fe1a85ec53L;
         h ^= h >>> 33;
-        double unit = ((h >>> 11) * (1.0 / (1L << 53))); // [0,1)
+        double unit = ((h >>> 11) * (1.0 / (1L << 53)));
         return (unit * 2.0 - 1.0) * JITTER;
     }
 }

@@ -43,6 +43,8 @@ public final class RemoteArcRenderer {
         final int entityId;
         final TrailRenderer trail;
         final SwordTrailFollow.FollowBinding follow;
+
+        final Pull pull;
         SwordTrailFollow.FollowBinding offhand;
         LivingEntity entity;
         int mode = MODE_OFF;
@@ -50,13 +52,49 @@ public final class RemoteArcRenderer {
         long lastPacketMillis;
         long lastFrameNanos = System.nanoTime();
         long lastFadeNanos = System.nanoTime();
+        long lastPinnedMillis;
         boolean wasEmitting;
 
         RemoteState(int entityId, LivingEntity entity) {
             this.entityId = entityId;
             this.entity = entity;
             this.trail = makeTrail();
+            this.pull = new Pull();
+            this.trail.projector(pull::project);
             this.follow = SwordTrailFollow.bind(entity);
+        }
+    }
+
+    public static final class Pull {
+
+        private volatile double ox, oy, oz;
+
+        private double px, py, pz;
+        private boolean primed;
+
+        public void update(LivingEntity attacker, TrailRenderer trail) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player == null || trail == null) return;
+            double[] off = ReceiverView.pullOffset(mc.player, attacker.getEyePosition(), trail);
+            if (off == null) return;
+            if (!primed) {
+                px = off[0]; py = off[1]; pz = off[2]; primed = true;
+            }
+
+            px += (off[0] - px) * 0.5;
+            py += (off[1] - py) * 0.5;
+            pz += (off[2] - pz) * 0.5;
+            ox = px; oy = py; oz = pz;
+        }
+
+        public double[] offset() {
+            return new double[] {ox, oy, oz};
+        }
+
+        public void project(double[] xyz) {
+            xyz[0] += ox;
+            xyz[1] += oy;
+            xyz[2] += oz;
         }
     }
 
@@ -95,8 +133,6 @@ public final class RemoteArcRenderer {
         return SwordArc.remoteTrailColor();
     }
 
-    // ------------------------------------------------------------ receive ---
-
     private static void applyTrace(int entityId, byte[] blob) throws IOException {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
@@ -111,7 +147,7 @@ public final class RemoteArcRenderer {
 
         Entity entity = mc.level.getEntity(entityId);
         if (!(entity instanceof LivingEntity living) || living.isRemoved()) return;
-        if (living == mc.player) return; // our own trace comes back around; never self-render
+        if (living == mc.player) return;
 
         RemoteState state = REMOTE.get(entityId);
         if (state == null || state.entity.isRemoved() || state.entity != living) {
@@ -144,7 +180,13 @@ public final class RemoteArcRenderer {
             if (wasEmitting && !emit) {
                 state.trail.setEmitting(false);
                 state.trail.breakTrail();
-                state.trail.fadeOutAll(SwordArc.ARC_LIFETIME);
+                // While this attacker is the pinned parry target the frozen
+                // arc IS the thing the victim must slice, so it stays on
+                // screen (fully visible, sliceable) for the whole parry
+                // window; the graceful fade happens at pin release instead.
+                if (!isParryTarget(entityId)) {
+                    state.trail.fadeOutAll(SwordArc.ARC_LIFETIME);
+                }
             }
             wasEmitting = emit;
             if (!emit) continue;
@@ -215,8 +257,6 @@ public final class RemoteArcRenderer {
         }
     }
 
-    // -------------------------------------------------------------- render ---
-
     private static void render(LevelRenderContext ctx) {
         if (REMOTE.isEmpty()) return;
         if (!SwordArc.remoteTrailsEnabled()) return;
@@ -227,6 +267,7 @@ public final class RemoteArcRenderer {
         RenderType renderType = style.renderType().get();
         if (renderType == null) return;
 
+        RenderType foregroundType = ParryForeground.style();
         Vec3 cam = ctx.levelState().cameraRenderState.pos;
         final double cx = cam.x, cy = cam.y, cz = cam.z;
 
@@ -234,13 +275,24 @@ public final class RemoteArcRenderer {
             if (state.entity.isRemoved()) continue;
 
             long now = System.nanoTime();
-            if (!state.trail.isEmitting()) {
+
+            if (!state.trail.isAgingSuspended() && !state.trail.isEmitting()) {
                 double dt = Math.min(0.25, Math.max(0.0, (now - state.lastFadeNanos) / 1e9));
                 state.trail.update(dt, 0, 0, 0);
             }
             state.lastFadeNanos = now;
+            updateParryPin(state, isParryTarget(state.entityId));
+
+            state.pull.update(state.entity, state.trail);
 
             final TrailRenderer trail = state.trail;
+            RenderType coreType = renderType;
+            if (SwordArc.PARRY_FOREGROUND_TRAILS && foregroundType != null
+                    && isParryTarget(state.entityId)) {
+
+                coreType = foregroundType;
+            }
+
             RenderType glowType = trail.glow() != null ? SwingVfx.glowRenderType() : null;
             if (glowType != null) {
                 ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), glowType, (pose, buffer) ->
@@ -249,7 +301,7 @@ public final class RemoteArcRenderer {
                             vertex.setColor(argb);
                         }));
             }
-            ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), renderType, (pose, buffer) ->
+            ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), coreType, (pose, buffer) ->
                     trail.buildCore(cx, cy, cz, (x, y, z, u, v, argb) -> {
                         VertexConsumer vertex = buffer.addVertex(pose, x, y, z);
                         vertex.setColor(argb);
@@ -257,7 +309,19 @@ public final class RemoteArcRenderer {
         }
     }
 
-    // ------------------------------------------------------------ cleanup ---
+    private static void updateParryPin(RemoteState state, boolean pinned) {
+        boolean current = state.trail.isAgingSuspended();
+        if (pinned) state.lastPinnedMillis = System.currentTimeMillis();
+        if (current == pinned) return;
+        if (!pinned && current && !state.trail.isEmitting()) {
+            // Parry window closed (claim, timeout or a newer cue): let the
+            // frozen arc fade out gracefully now instead of lingering for
+            // its original point lifetime.
+            state.trail.time(SwordArc.ARC_LIFETIME);
+            state.trail.fadeOutAll(SwordArc.ARC_LIFETIME);
+        }
+        state.trail.setAgingSuspended(pinned);
+    }
 
     private static void tickCleanup() {
         if (REMOTE.isEmpty()) return;
@@ -265,13 +329,24 @@ public final class RemoteArcRenderer {
         Iterator<RemoteState> it = REMOTE.values().iterator();
         while (it.hasNext()) {
             RemoteState state = it.next();
+            // An idle attacker stops sending packets after releasing the
+            // attack, but their frozen arc must survive the whole parry
+            // window. A state that was never pinned reaps exactly as before
+            // (10s of silence); one that just left the parry pin gets a
+            // short grace so its closing fade can finish first.
+            boolean idle = now - state.lastPacketMillis > TIMEOUT_MILLIS;
+            boolean pinned = isParryTarget(state.entityId);
             if (state.entity.isRemoved()
-                    || now - state.lastPacketMillis > TIMEOUT_MILLIS) {
+                    || (idle && !pinned
+                            && now - state.lastPinnedMillis > PARRY_RELEASE_GRACE_MILLIS)) {
                 destroy(state);
                 it.remove();
             }
         }
     }
+
+    /** How long an unpinned trail may linger after its parry window ended. */
+    private static final long PARRY_RELEASE_GRACE_MILLIS = 500L;
 
     public static void clearAll() {
         for (RemoteState state : REMOTE.values()) destroy(state);
@@ -285,6 +360,28 @@ public final class RemoteArcRenderer {
 
     public static int activeCount() {
         return REMOTE.size();
+    }
+
+    public static TrailRenderer trailOf(int entityId) {
+        RemoteState state = REMOTE.get(entityId);
+        return state == null ? null : state.trail;
+    }
+
+    public static Pull pullOf(int entityId) {
+        RemoteState state = REMOTE.get(entityId);
+        return state == null ? null : state.pull;
+    }
+
+    public static void breakTrailOf(int entityId) {
+        RemoteState state = REMOTE.get(entityId);
+        if (state == null) return;
+        state.trail.breakTrail();
+        state.trail.setEmitting(false);
+        state.trail.fadeOutAll(SwordArc.ARC_LIFETIME * 0.6);
+    }
+
+    public static boolean isParryTarget(int entityId) {
+        return com.redsmods.swordarcs.client.net.ParrySystem.parryTarget() == entityId;
     }
 
     private static boolean warned;

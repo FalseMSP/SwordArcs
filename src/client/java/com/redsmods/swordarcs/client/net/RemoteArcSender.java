@@ -18,17 +18,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Sends the local player's arc trace to a supporting server, once per client
- * tick while a swipe, thrust or pole pose is live — the mirror image of the
- * Flashback recorder: same sampling (per rendered frame, via
- * {@link SwordArc#anchorForCompat}), same wire blob, different sink.
- *
- * <p>The server stamps the identity, so nothing identifying is uploaded.
- * Sending is gated on the server having declared the upstream channel
- * ({@link ClientPlayNetworking#canSend}), which is only true when the server
- * runs the mod too — on a vanilla server this class is inert.
- */
 public final class RemoteArcSender {
     private static final List<float[]> samples = new ArrayList<>();
     private static boolean lastFlushActive;
@@ -36,18 +25,12 @@ public final class RemoteArcSender {
     private RemoteArcSender() {}
 
     public static void init() {
-        // NOTE: the payload types are registered exactly once per process by
-        // ArcTraceRelay.init() — the main entrypoint runs in clients too, so
-        // the serverbound codec is already known here. Registering it again
-        // from the client would make Fabric API throw ("already registered"),
-        // SwordArcsClient's guard would swallow it and the whole multiplayer
-        // feature would silently stay dead (this exact bug shipped once).
+
         LevelRenderEvents.COLLECT_SUBMITS.register(RemoteArcSender::sampleFrame);
         ClientTickEvents.END_CLIENT_TICK.register(client -> flush());
         ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register((client, level) -> reset());
     }
 
-    /** True when the connected server supports the arc-trace protocol. */
     public static boolean serverSupports() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.getConnection() == null) return false;
@@ -109,7 +92,7 @@ public final class RemoteArcSender {
                 out.writeFloat(s[3]);
             }
         } catch (IOException e) {
-            return; // below is a warning path, never fatal
+            return;
         }
         try {
             ClientPlayNetworking.send(new SwordArcsNet.Upstream(bytes.toByteArray()));

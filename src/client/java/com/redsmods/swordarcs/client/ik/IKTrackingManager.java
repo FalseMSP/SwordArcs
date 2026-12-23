@@ -159,10 +159,7 @@ public final class IKTrackingManager {
         Map<String, ModelPart> children = ((ModelPartAccessor) (Object) root).swordarcs$children();
         if (children == null) return;
         if (!SwordTrailFollow.isFirstPersonBodyActive()) return;
-        // Draw-time hide for the first-person arm. The PlayerModel instance is shared per skin,
-        // so the hide is snapshotted here and restored at prepareModel TAIL — it must never
-        // survive past this single draw, or other entities rendering with the same instance
-        // inherit the hidden head/body (invisible heads on multiplayer servers).
+
         fpHiddenRoot = root;
         fpHiddenSnapshot = new HashMap<>();
         String keep = SwordTrailFollow.fpArmPartName();
@@ -173,7 +170,6 @@ public final class IKTrackingManager {
         }
     }
 
-    /** Restores the visibility flags the first-person arm hide overrode on this shared model. */
     private static void restoreFpBodyFlags(ModelPart root) {
         if (fpHiddenRoot == null || fpHiddenRoot != root) return;
         for (Map.Entry<ModelPart, Boolean> e : fpHiddenSnapshot.entrySet()) {
@@ -189,7 +185,7 @@ public final class IKTrackingManager {
     }
 
     public static void onModelPreparedTail(Object renderState, Model<?> model) {
-        // Restore the first-person arm hide before anything else: this prepare call's draw is done.
+
         if (model != null && model.root() != null) restoreFpBodyFlags(model.root());
         Integer entityId = renderState != null ? STATE_TO_ENTITY.get(renderState) : null;
         if (entityId == null) return;

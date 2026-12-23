@@ -19,7 +19,7 @@ public abstract class MouseDragMixin {
 
     @Inject(method = "turnPlayer", at = @At("HEAD"))
     private void swordarcs$beforeTurn(double partialTick, CallbackInfo ci) {
-        // Raw deltas, before vanilla applies the sensitivity curve.
+
         SwordArc.beforeTurn(this.accumulatedDX, this.accumulatedDY);
 
         if (SwordArc.isActive()) {

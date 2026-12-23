@@ -1,0 +1,11 @@
+{
+  "parry_ding": {
+    "subtitle": "swordarcs.subtitle.parry",
+    "sounds": [
+      {
+        "name": "swordarcs:parry_ding",
+        "stream": false
+      }
+    ]
+  }
+}

@@ -103,7 +103,25 @@ public class SwordArcsConfigScreen extends Screen {
         }).bounds(rightX, top + 156, w, h).build());
 
         addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
-                .bounds(this.width / 2 - w / 2, top + 182, w, h).build());
+                .bounds(this.width / 2 - w / 2, top + 234, w, h).build());
+
+        addRenderableWidget(Button.builder(toggleLabel(c.parryEnabled, "Parry"), b -> {
+            c.parryEnabled = !c.parryEnabled;
+            ((Button) b).setMessage(toggleLabel(c.parryEnabled, "Parry"));
+            changed();
+        }).bounds(leftX, top + 182, w, h).build());
+
+        addRenderableWidget(Button.builder(toggleLabel(c.parryForegroundTrails, "Parry foreground trails"), b -> {
+            c.parryForegroundTrails = !c.parryForegroundTrails;
+            ((Button) b).setMessage(toggleLabel(c.parryForegroundTrails, "Parry foreground trails"));
+            changed();
+        }).bounds(rightX, top + 182, w, h).build());
+
+        addRenderableWidget(Button.builder(toggleLabel(c.parryReplayInstant, "Replay parries instant"), b -> {
+            c.parryReplayInstant = !c.parryReplayInstant;
+            ((Button) b).setMessage(toggleLabel(c.parryReplayInstant, "Replay parries instant"));
+            changed();
+        }).bounds(leftX, top + 208, w, h).build());
     }
 
     private static Double parseSeconds(String s) {

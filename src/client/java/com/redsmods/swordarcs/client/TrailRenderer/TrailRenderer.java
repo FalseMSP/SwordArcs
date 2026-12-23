@@ -9,7 +9,6 @@ public final class TrailRenderer {
     public enum Alignment { VIEW, FACING }
     public enum TextureMode { STRETCH, TILE }
 
-    // glow pass
     public static final class GlowSpec {
         public final Curve widthFactor;
         public final float alphaScale;
@@ -34,6 +33,11 @@ public final class TrailRenderer {
     @FunctionalInterface
     public interface VertexSink {
         void vertex(float x, float y, float z, float u, float v, int argb);
+    }
+
+    @FunctionalInterface
+    public interface PointProjector {
+        void project(double[] xyz);
     }
 
     public static final class Curve {
@@ -132,7 +136,6 @@ public final class TrailRenderer {
     private boolean destroyed;
     private boolean pendingBreak;
 
-    /** Fade window (seconds) assigned to points created from now on. */
     private double life = 5.0;
     private double minVertexDistance = 0.1;
     private boolean emitting = true;
@@ -153,6 +156,10 @@ public final class TrailRenderer {
     private double jitterHz = 30;
     private double uvScroll = 0;
     private GlowSpec glow;
+
+    private PointProjector projector;
+
+    private boolean agingSuspended;
 
     private double[] px = new double[64], py = new double[64], pz = new double[64];
     private float[] pa = new float[64];
@@ -179,9 +186,16 @@ public final class TrailRenderer {
 
     public TrailRenderer uvScroll(double unitsPerSecond) { this.uvScroll = unitsPerSecond; return this; }
 
-    /** Installs or clears the energy-glow pass (null = core ribbon only). */
     public TrailRenderer glow(GlowSpec spec) { this.glow = spec; return this; }
     public GlowSpec glow() { return glow; }
+
+    public TrailRenderer projector(PointProjector p) { this.projector = p; return this; }
+
+    public void setAgingSuspended(boolean suspend) {
+        agingSuspended = suspend;
+    }
+
+    public boolean isAgingSuspended() { return agingSuspended; }
 
     public TrailRenderer facing(double x, double y, double z) {
         double l = Math.sqrt(x * x + y * y + z * z);
@@ -265,7 +279,7 @@ public final class TrailRenderer {
 
     public void update(double dt, double x, double y, double z) {
         if (destroyed) return;
-        now += dt;
+        now += agingSuspended ? 0.0 : dt;
         expire();
 
         if (emitting) {
@@ -289,6 +303,7 @@ public final class TrailRenderer {
     }
 
     private void expire() {
+        if (agingSuspended) return;
         int n = 0;
         while (n < points.size() && now - points.get(n).birth > points.get(n).life) n++;
         if (n > 0) points.subList(0, n).clear();
@@ -308,19 +323,16 @@ public final class TrailRenderer {
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
-    /** Which quads a build pass emits. */
     public enum EmitPass { CORE, GLOW, BOTH }
 
     public int build(double camX, double camY, double camZ, VertexSink sink) {
         return buildPass(camX, camY, camZ, sink, EmitPass.BOTH);
     }
 
-    /** Only the core ribbon (no glow quads) — for the depth-written pass. */
     public int buildCore(double camX, double camY, double camZ, VertexSink sink) {
         return buildPass(camX, camY, camZ, sink, EmitPass.CORE);
     }
 
-    /** Only the energy glow — for the no-depth-write overlay pass. */
     public int buildGlow(double camX, double camY, double camZ, VertexSink sink) {
         return buildPass(camX, camY, camZ, sink, EmitPass.GLOW);
     }
@@ -329,10 +341,7 @@ public final class TrailRenderer {
         if (destroyed || points.isEmpty()) return 0;
 
         int n = points.size();
-        // The live tip only attaches while it belongs to the current run: with
-        // a break pending (a new stroke just started over a still-fading old
-        // one) the bright pa=0 tip must not bridge from the old stroke's tail
-        // — that drew a hot streak from the dying ribbon to the new tip.
+
         boolean useTip = hasTip && emitting && !pendingBreak;
         if (useTip) {
             Point l = points.get(n - 1);
@@ -347,8 +356,22 @@ public final class TrailRenderer {
             px[i] = p.x; py[i] = p.y; pz[i] = p.z;
             pa[i] = (float) Math.min(1.0, Math.max(0.0, (now - p.birth) / p.life));
             pb[i] = p.birth;
+            if (projector != null) {
+                double[] xyz = {px[i], py[i], pz[i]};
+                projector.project(xyz);
+                px[i] = xyz[0]; py[i] = xyz[1]; pz[i] = xyz[2];
+            }
         }
-        if (useTip) { px[n] = tipX; py[n] = tipY; pz[n] = tipZ; pa[n] = 0f; pb[n] = now; }
+        if (useTip) {
+            if (projector != null) {
+                double[] xyz = {tipX, tipY, tipZ};
+                projector.project(xyz);
+                px[n] = xyz[0]; py[n] = xyz[1]; pz[n] = xyz[2];
+            } else {
+                px[n] = tipX; py[n] = tipY; pz[n] = tipZ;
+            }
+            pa[n] = 0f; pb[n] = now;
+        }
 
         int quads = 0;
         int start = 0;
@@ -370,6 +393,15 @@ public final class TrailRenderer {
             pa0 = Math.min(1.0, Math.max(0.0, pa0));
             points.set(i, new Point(p.x, p.y, p.z, now - pa0 * fadeSeconds, fadeSeconds, p.breakBefore));
         }
+    }
+
+    public void rewind(double seconds) {
+        if (destroyed || points.isEmpty()) return;
+        double cutoff = now - Math.max(0.0, seconds);
+        int kept = points.size();
+        while (kept > 0 && points.get(kept - 1).birth > cutoff) kept--;
+        if (kept < points.size()) points.subList(kept, points.size()).clear();
+        hasTip = false;
     }
 
     private int emitRun(int s, int e, double cx, double cy, double cz, VertexSink sink, EmitPass pass) {
@@ -423,8 +455,7 @@ public final class TrailRenderer {
             int i0 = s + k, i1 = i0 + 1;
             int c0 = colorGradient.evaluate(pa[i0]);
             int c1 = colorGradient.evaluate(pa[i1]);
-            // Fully transparent core colours imply fully transparent glow (the
-            // glow colours derive from the core gradient) — skip the segment.
+
             if ((c0 >>> 24) == 0 && (c1 >>> 24) == 0) continue;
 
             float u0, u1;
@@ -533,9 +564,7 @@ public final class TrailRenderer {
         float a = (core >>> 24) * glow.alphaScale * alphaMul;
         if (glow.field != null) {
             double e = glow.field.at(px[index], py[index], pz[index], pa[index]);
-            // Cellular contrast: near-full brightness at cell centres, a dark
-            // floor at the seams — the field shapes the glow instead of just
-            // nudging it.
+
             double cell = 0.22 + 0.78 * smooth01((e - 0.18) / 0.54);
             double k = pa[index] > 0.8f ? (pa[index] - 0.8f) / 0.2f : 0.0;
             double crumble = 1.0 - k * (0.4 + 0.6 * (1.0 - cell));
