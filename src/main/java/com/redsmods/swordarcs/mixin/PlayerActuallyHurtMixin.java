@@ -18,7 +18,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * (they run in {@code hurtServer} regardless); the hurt animation, sounds
  * and red flash are suppressed separately by
  * {@link ServerLevelDamageTickSuppressMixin}, so the visible damage tick
- * plays at payout time together with the health change.
+ * plays at payout time only when the payout kills — survivable payouts
+ * move the health silently (no second damage tick).
  *
  * <p>Injected on {@code Player} because Player fully overrides
  * {@code actuallyHurt} (armor → absorption → setHealth, no super call);

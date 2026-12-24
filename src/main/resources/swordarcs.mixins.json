@@ -3,6 +3,7 @@
 	"package": "com.redsmods.swordarcs.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"mixins": [
+		"AttackTickerResetHoldMixin",
 		"LivingEntityActuallyHurtMixin",
 		"LivingEntityAttackTickerAccessor",
 		"PayoutKnockbackSuppressMixin",

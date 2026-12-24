@@ -7,5 +7,14 @@
         "stream": false
       }
     ]
+  },
+  "kill_impact": {
+    "subtitle": "swordarcs.subtitle.kill",
+    "sounds": [
+      {
+        "name": "swordarcs:kill_impact",
+        "stream": false
+      }
+    ]
   }
 }

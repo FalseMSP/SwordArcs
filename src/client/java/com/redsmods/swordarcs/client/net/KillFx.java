@@ -1,0 +1,26 @@
+package com.redsmods.swordarcs.client.net;
+
+import com.redsmods.swordarcs.client.SwordArcsClient;
+import com.redsmods.swordarcs.net.SwordArcsNet;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+
+/**
+ * Client side of the killing payout. The server only sends
+ * {@link SwordArcsNet.KillVfx} for a deferred debt that actually killed its
+ * victim (checked after the payout hit ran, so armor, absorption and totems
+ * are already accounted for). The burst itself is the special kill VFX; the
+ * deep kill-impact sound is played by the server for everyone in range, so
+ * this receiver stays purely visual and never doubles it.
+ */
+public final class KillFx {
+
+    private KillFx() {}
+
+    public static void init() {
+        ClientPlayNetworking.registerGlobalReceiver(SwordArcsNet.KillVfx.TYPE, (payload, context) -> {
+            SwingVfx.addKillBurst(payload.x(), payload.y(), payload.z());
+            SwordArcsClient.LOGGER.debug("[SwordArcs] kill vfx: victim={} attacker={}",
+                    payload.victimId(), payload.attackerId());
+        });
+    }
+}

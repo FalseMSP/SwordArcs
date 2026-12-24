@@ -21,6 +21,15 @@ public final class SwordArcsConfig {
     public boolean parryEnabled = true;
     public boolean parryForegroundTrails = true;
     public boolean parryReplayInstant = true;
+    /**
+     * Parry window length in seconds, mirrored into
+     * {@link com.redsmods.swordarcs.net.SwordArcsNet#PARRY_WINDOW_SECONDS}.
+     * Below ~0.25s a median-reaction player cannot land the slice on the
+     * natural motion; above ~0.5s the parry dominates melee. Range-checked
+     * on load and in the options screen (0.1-5.0, plus the 10s solo-debug
+     * value the author used).
+     */
+    public double parryWindowSeconds = 0.3;
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static SwordArcsConfig instance = new SwordArcsConfig();
@@ -48,7 +57,16 @@ public final class SwordArcsConfig {
             cfg = new SwordArcsConfig();
         }
         instance = cfg;
+        clamp();
         apply();
+    }
+
+    /** Guards against hand-edited configs feeding nonsense to the timing chain. */
+    private static void clamp() {
+        if (instance.damageWindowSeconds < 0) instance.damageWindowSeconds = 0;
+        if (instance.damageWindowSeconds > 60) instance.damageWindowSeconds = 60;
+        if (instance.parryWindowSeconds < 0.1) instance.parryWindowSeconds = 0.1;
+        if (instance.parryWindowSeconds > 10) instance.parryWindowSeconds = 10;
     }
 
     public static void save() {
@@ -74,5 +92,6 @@ public final class SwordArcsConfig {
         SwordArc.PARRY_ENABLED = c.parryEnabled;
         SwordArc.PARRY_FOREGROUND_TRAILS = c.parryForegroundTrails;
         SwordArc.PARRY_REPLAY_INSTANT = c.parryReplayInstant;
+        com.redsmods.swordarcs.net.SwordArcsNet.PARRY_WINDOW_SECONDS = c.parryWindowSeconds;
     }
 }

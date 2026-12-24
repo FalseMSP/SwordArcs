@@ -381,7 +381,11 @@ public final class RemoteArcRenderer {
     }
 
     public static boolean isParryTarget(int entityId) {
-        return com.redsmods.swordarcs.client.net.ParrySystem.parryTarget() == entityId;
+        // The claimed state keeps the arc pinned through the server's
+        // verdict round-trip: a denied claim re-opens the window and the
+        // pin must not have faded in between.
+        return com.redsmods.swordarcs.client.net.ParrySystem.parryTarget() == entityId
+                || com.redsmods.swordarcs.client.net.ParrySystem.claimedTarget() == entityId;
     }
 
     private static boolean warned;

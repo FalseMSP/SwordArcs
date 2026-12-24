@@ -3,6 +3,7 @@
 	"package": "com.redsmods.swordarcs.client.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"client": [
+		"ClientAttackTickerResetHoldMixin",
 		"MouseDragMixin",
 		"ParryStrokeAttackGuardMixin",
 		"PlayerSwingMixin"

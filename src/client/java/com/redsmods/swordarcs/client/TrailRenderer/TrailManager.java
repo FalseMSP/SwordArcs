@@ -113,16 +113,21 @@ public final class TrailManager {
     }
 
     private static void collect(LevelRenderContext ctx) {
-        if (BINDINGS.isEmpty()) return;
-
+        // FX (swing sparks, parry flashes, kill bursts) are global, not bound
+        // to a local trail: a kill payout lands ~10s after the swing ended,
+        // when BINDINGS is long empty. Never early-return before FX submit.
         if (IrisCompat.isRenderingShadowPass()) return;
+
+        boolean anyFx = com.redsmods.swordarcs.client.net.SwingVfx.hasFx();
+        if (BINDINGS.isEmpty()) {
+            submitFx(ctx, anyFx);
+            return;
+        }
 
         float partial = Minecraft.getInstance().getDeltaTracker().getGameTimeDeltaPartialTick(false);
 
         Vec3 cam = ctx.levelState().cameraRenderState.pos;
         final double cx = cam.x, cy = cam.y, cz = cam.z;
-
-        boolean anyFx = com.redsmods.swordarcs.client.net.SwingVfx.hasFx();
 
         for (Binding b : BINDINGS) {
             Style style = b.style.get();
@@ -166,12 +171,18 @@ public final class TrailManager {
         }
 
         if (anyFx) {
-            RenderType fxType = com.redsmods.swordarcs.client.net.SwingVfx.glowRenderType();
-            if (fxType != null) {
-                ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), fxType, (pose, buffer) ->
-                        com.redsmods.swordarcs.client.net.SwingVfx.emitFx(cx, cy, cz, System.nanoTime(),
-                                (x, y, z, u, v, argb) -> buffer.addVertex(pose, x, y, z).setColor(argb)));
-            }
+            submitFx(ctx, true);
         }
+    }
+
+    /** Submits the global FX layer (flashes + particles) with the camera-relative sink. */
+    private static void submitFx(LevelRenderContext ctx, boolean anyFx) {
+        if (!anyFx) return;
+        RenderType fxType = com.redsmods.swordarcs.client.net.SwingVfx.glowRenderType();
+        if (fxType == null) return;
+        Vec3 cam = ctx.levelState().cameraRenderState.pos;
+        ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), fxType, (pose, buffer) ->
+                com.redsmods.swordarcs.client.net.SwingVfx.emitFx(cam.x, cam.y, cam.z, System.nanoTime(),
+                        (x, y, z, u, v, argb) -> buffer.addVertex(pose, x, y, z).setColor(argb)));
     }
 }

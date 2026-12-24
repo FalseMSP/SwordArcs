@@ -1,5 +1,6 @@
 package com.redsmods.swordarcs;
 
+import com.redsmods.swordarcs.server.ArcGuard;
 import com.redsmods.swordarcs.server.ArcTraceRelay;
 import com.redsmods.swordarcs.server.ParryRules;
 import net.fabricmc.api.ModInitializer;
@@ -19,11 +20,14 @@ public class SwordArcs implements ModInitializer {
 	public void onInitialize() {
 		SwordArcsSounds.init();
 		ArcTraceRelay.init();
+		ArcGuard.init();
 		ParryRules.init();
 
 		ServerPlayConnectionEvents.DISCONNECT.register((listener, server) -> {
 			ArcTraceRelay.forget(listener.player.getUUID());
+			ArcGuard.forget(listener.player.getId());
 			ParryRules.forget(listener.player.getId());
+			ParryRules.forgetChargeHold(listener.player.getUUID());
 		});
 
 		LOGGER.info("[SwordArcs] server relay initialised");

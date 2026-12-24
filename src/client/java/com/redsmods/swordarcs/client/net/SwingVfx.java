@@ -116,6 +116,63 @@ public final class SwingVfx {
         }
     }
 
+    /**
+     * The killing payout's special VFX: a layered crimson/gold/white burst
+     * with a rising ember column. Unlike the decorative swing flashes this
+     * one is <b>not</b> gated on the spectacular setting — it is the read
+     * that the fight just ended, not decoration.
+     */
+    public static void addKillBurst(double x, double y, double z) {
+        ThreadLocalRandom r = ThreadLocalRandom.current();
+        // Triple flash: wide crimson halo at the body, gold cross-flare at
+        // the chest, then a warm-white core that pops 60ms later (a flash
+        // born in the future simply renders once its time arrives).
+        if (FLASHES.size() >= MAX_FLASHES) FLASHES.remove(0);
+        FLASHES.add(new Flash(x, y, z, System.nanoTime(), 0xFFB3121B));
+        if (FLASHES.size() >= MAX_FLASHES) FLASHES.remove(0);
+        FLASHES.add(new Flash(x, y + 0.2, z, System.nanoTime(), 0xFFFFD700));
+        if (FLASHES.size() >= MAX_FLASHES) FLASHES.remove(0);
+        FLASHES.add(new Flash(x, y + 0.4, z, System.nanoTime() + 60_000_000L, 0xFFFFF1E0));
+
+        // Gold spark ring: fast, gravity-heavy, shrinks as it ages.
+        for (int i = 0; i < 18; i++) {
+            double dx = r.nextDouble() * 2 - 1, dy = r.nextDouble() * 2 - 1, dz = r.nextDouble() * 2 - 1;
+            double l = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (l < 1e-6) { dx = 0; dy = 1; dz = 0; l = 1; }
+            double speed = 3.2 + r.nextDouble() * 2.4;
+            addParticle(new Particle(x, y + 0.1, z,
+                    dx / l * speed, dy / l * speed + 1.0, dz / l * speed,
+                    0.5 + r.nextDouble() * 0.3,
+                    0.04 + r.nextDouble() * 0.02,
+                    4.5, 2.4, 1.0f, 0x00FFD700, KIND_SPARK));
+        }
+        // Crimson ember column: slow, rising, growing — the body burning out.
+        for (int i = 0; i < 14; i++) {
+            addParticle(new Particle(
+                    x + (r.nextDouble() - 0.5) * 0.5,
+                    y + r.nextDouble() * 0.6,
+                    z + (r.nextDouble() - 0.5) * 0.5,
+                    (r.nextDouble() - 0.5) * 0.7,
+                    1.3 + r.nextDouble() * 1.1,
+                    (r.nextDouble() - 0.5) * 0.7,
+                    1.1 + r.nextDouble() * 0.6,
+                    0.05 + r.nextDouble() * 0.03,
+                    0.55, 1.1, 0.95f, 0x00DC2626, KIND_EMBER));
+        }
+        // White shard streaks: the fastest, sharpest legs of the burst.
+        for (int i = 0; i < 8; i++) {
+            double dx = r.nextDouble() * 2 - 1, dy = r.nextDouble() * 2 - 1, dz = r.nextDouble() * 2 - 1;
+            double l = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (l < 1e-6) { dx = 0; dy = 1; dz = 0; l = 1; }
+            double speed = 6.0 + r.nextDouble() * 3.0;
+            addParticle(new Particle(x, y + 0.2, z,
+                    dx / l * speed, dy / l * speed + 0.6, dz / l * speed,
+                    0.35 + r.nextDouble() * 0.2,
+                    0.03,
+                    2.0, 3.2, 1.0f, 0x00FFFFFF, KIND_SPARK));
+        }
+    }
+
     private static int ownerColor() {
         return SwordArc.ARC_COLOR;
     }

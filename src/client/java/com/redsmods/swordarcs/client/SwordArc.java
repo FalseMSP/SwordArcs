@@ -204,6 +204,17 @@ public final class SwordArc {
         }
         if (now) {
             if (pressConsumed) return;
+            if (com.redsmods.swordarcs.client.net.ParrySystem.windowOpen()) {
+                // While the parry window is open the press belongs to the
+                // parry stroke, whatever the crosshair rests on. The pinned
+                // arc is pulled in front of the attacker, but a teammate,
+                // pet or stray mob under the crosshair must not eat the
+                // press as a plain click-attack — one lost press inside a
+                // 0.3s window is a lost parry.
+                dragging = true;
+                startArc(mc);
+                return;
+            }
             EntityHitResult entityHit = mc.hitResult instanceof EntityHitResult
                     ? (EntityHitResult) mc.hitResult : null;
             if (entityHit != null && !isParryStrokeStart(entityHit)) {
@@ -219,18 +230,13 @@ public final class SwordArc {
     }
 
     /**
-     * While a parry window is open the victim must be able to start a
-     * counter-stroke even though the crosshair rests on the attacker: the
-     * pinned arc is pulled to ~1.35 blocks in front of the victim with the
-     * attacker's body right behind it, so the pick ray nearly always lands
-     * on the attacker and the press would otherwise be consumed as a plain
-     * click-attack — making the slice impossible in the natural motion.
+     * Whether a press with the crosshair on {@code hit}'s entity may start a
+     * plain (non-parry) sword stroke. Outside a parry window the answer is
+     * always yes; the parry-window case is handled by the dedicated branch
+     * above, which starts the stroke regardless of the crosshair.
      */
     private static boolean isParryStrokeStart(EntityHitResult hit) {
-        Entity target = hit.getEntity();
-        return target != null
-                && com.redsmods.swordarcs.client.net.ParrySystem.windowOpen()
-                && com.redsmods.swordarcs.client.net.ParrySystem.parryTarget() == target.getId();
+        return hit.getEntity() != null;
     }
 
     private static void tickDamageWindow() {

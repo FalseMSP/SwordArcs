@@ -102,26 +102,41 @@ public class SwordArcsConfigScreen extends Screen {
             windowBox.setValue(String.format("%.2f", c.damageWindowSeconds));
         }).bounds(rightX, top + 156, w, h).build());
 
-        addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
-                .bounds(this.width / 2 - w / 2, top + 234, w, h).build());
-
         addRenderableWidget(Button.builder(toggleLabel(c.parryEnabled, "Parry"), b -> {
             c.parryEnabled = !c.parryEnabled;
             ((Button) b).setMessage(toggleLabel(c.parryEnabled, "Parry"));
             changed();
         }).bounds(leftX, top + 182, w, h).build());
 
+        EditBox parryWindowBox = new EditBox(this.font, rightX, top + 182, 100, h,
+                Component.literal("Parry window (s)"));
+        parryWindowBox.setMaxLength(6);
+        parryWindowBox.setValue(String.format("%.2f", c.parryWindowSeconds));
+        addRenderableWidget(parryWindowBox);
+
+        addRenderableWidget(Button.builder(Component.literal("Set parry window"), b -> {
+            Double v = parseSeconds(parryWindowBox.getValue().trim());
+            if (v != null) {
+                c.parryWindowSeconds = Math.max(0.1, Math.min(10.0, v));
+                changed();
+            }
+            parryWindowBox.setValue(String.format("%.2f", c.parryWindowSeconds));
+        }).bounds(rightX, top + 208, w, h).build());
+
         addRenderableWidget(Button.builder(toggleLabel(c.parryForegroundTrails, "Parry foreground trails"), b -> {
             c.parryForegroundTrails = !c.parryForegroundTrails;
             ((Button) b).setMessage(toggleLabel(c.parryForegroundTrails, "Parry foreground trails"));
             changed();
-        }).bounds(rightX, top + 182, w, h).build());
+        }).bounds(leftX, top + 208, w, h).build());
 
         addRenderableWidget(Button.builder(toggleLabel(c.parryReplayInstant, "Replay parries instant"), b -> {
             c.parryReplayInstant = !c.parryReplayInstant;
             ((Button) b).setMessage(toggleLabel(c.parryReplayInstant, "Replay parries instant"));
             changed();
-        }).bounds(leftX, top + 208, w, h).build());
+        }).bounds(leftX, top + 234, w, h).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Done"), b -> onClose())
+                .bounds(this.width / 2 - w / 2, top + 260, w, h).build());
     }
 
     private static Double parseSeconds(String s) {

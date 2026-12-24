@@ -55,11 +55,35 @@ public final class ArcTraceRelay {
         byte[] sanitised = sanitise(payload.blob(), sender);
         if (sanitised == null) return;
 
+        // Feed the swing registry before relaying: the last sample's flags
+        // are the newest word on whether the sender is mid-swing, which the
+        // arc-cancel referee needs to judge live-arc slices.
+        ArcGuard.onUpstreamFlags(sender.getId(), lastFlagsOf(sanitised));
+
         SwordArcsNet.Remote relayed = new SwordArcsNet.Remote(sender.getId(), sanitised);
         for (ServerPlayer viewer : PlayerLookup.tracking(sender)) {
             if (viewer == sender) continue;
             if (!clientSupports(viewer)) continue;
             ServerPlayNetworking.send(viewer, relayed);
+        }
+    }
+
+    /** Flags of the last sample in a sanitised blob (0 for empty/invalid input). */
+    private static int lastFlagsOf(byte[] blob) {
+        if (blob == null || blob.length < 8) return 0;
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(blob))) {
+            int count = in.readInt();
+            if (count <= 0 || count > SwordArcsNet.MAX_SAMPLES_PER_PACKET) return 0;
+            int flags = 0;
+            for (int i = 0; i < count; i++) {
+                flags = in.readInt();
+                in.readFloat();
+                in.readFloat();
+                in.readFloat();
+            }
+            return flags;
+        } catch (IOException e) {
+            return 0;
         }
     }
 
