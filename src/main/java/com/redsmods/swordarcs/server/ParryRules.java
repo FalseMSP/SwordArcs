@@ -18,6 +18,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -334,10 +335,40 @@ public final class ParryRules {
      * the attacker). Runs after the payout {@code hurtServer} returned, so
      * {@code isDeadOrDying} already reflects the real outcome — totems,
      * absorption, armor and effects included.
+     *
+     * <p>The packet carries the killing cut's plane — a point at the
+     * victim's waist height and the normal of the swing that killed them —
+     * so modded clients can bisect the body along the actual slash instead
+     * of playing a generic burst. The plane is derived from the attacker's
+     * look direction (the swing's travel direction is their look's
+     * horizontal line): a side-on swipe cuts top/bottom halves, an
+     * overhead-ish swing cuts left/right. When the attacker is gone
+     * (offline, dead, despawned), the plane defaults to the victim's facing
+     * — any slash plane still bisects, the orientation just reads less
+     * specifically.
      */
-    private static void broadcastKillVfx(LivingEntity victim, int attackerId) {
+    private static void broadcastKillVfx(LivingEntity victim, int attackerId, UUID attackerUuid) {
+        Vec3 cutPoint = new Vec3(victim.getX(), victim.getY() + victim.getBbHeight() * 0.55, victim.getZ());
+        Vec3 cutNormal = null;
+        Player attacker = attackerUuid != null
+                ? victim.level().getServer().getPlayerList().getPlayer(attackerUuid)
+                : null;
+        if (attacker != null) {
+            cutNormal = attacker.getViewVector(1.0f);
+        }
+        if (cutNormal == null || cutNormal.lengthSqr() < 1e-6) {
+            // Attacker unresolvable: cut across the victim's own facing.
+            cutNormal = new Vec3(-Math.sin(Math.toRadians(victim.getYRot())), 0.0,
+                    Math.cos(Math.toRadians(victim.getYRot())));
+        }
+        // The plane's normal is the swing's line of travel; normalise it so
+        // the client's half-selection sign test is a clean dot product.
+        cutNormal = cutNormal.normalize();
+
         SwordArcsNet.KillVfx packet = new SwordArcsNet.KillVfx(victim.getId(), attackerId,
-                victim.getX(), victim.getEyeY(), victim.getZ());
+                victim.getX(), victim.getEyeY(), victim.getZ(),
+                cutPoint.x, cutPoint.y, cutPoint.z,
+                cutNormal.x, cutNormal.y, cutNormal.z);
         ServerPlayer victimPlayer = victim instanceof ServerPlayer sp ? sp : null;
         if (victimPlayer != null) {
             for (ServerPlayer viewer : PlayerLookup.tracking(victim)) {
@@ -383,7 +414,7 @@ public final class ParryRules {
             // survivor that was predicted dead keeps the tick it already
             // showed but never gets a kill burst.
             if (victim.isDeadOrDying()) {
-                broadcastKillVfx(victim, payout.attackerId);
+                broadcastKillVfx(victim, payout.attackerId, payout.attackerUuid);
             }
         }
     }

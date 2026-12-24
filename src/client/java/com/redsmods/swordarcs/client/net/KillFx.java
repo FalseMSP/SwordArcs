@@ -18,9 +18,12 @@ public final class KillFx {
 
     public static void init() {
         ClientPlayNetworking.registerGlobalReceiver(SwordArcsNet.KillVfx.TYPE, (payload, context) -> {
-            SwingVfx.addKillBurst(payload.x(), payload.y(), payload.z());
-            SwordArcsClient.LOGGER.debug("[SwordArcs] kill vfx: victim={} attacker={}",
-                    payload.victimId(), payload.attackerId());
+            // Single receiver for the whole kill VFX chain: the legacy burst
+            // plus, when the packet carries a real cut plane, the bisection
+            // halves. BisectVfx must NOT register its own receiver — two
+            // global receivers on the same TYPE each fire, doubling the
+            // burst.
+            BisectVfx.onKillVfx(payload);
         });
     }
 }

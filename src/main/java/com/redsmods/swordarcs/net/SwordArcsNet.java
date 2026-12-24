@@ -289,8 +289,24 @@ public final class SwordArcsNet {
      * {@code victimId} (checked <i>after</i> the payout hit ran, so armor,
      * absorption, resistance and totems are all already accounted for). The
      * kill VFX plays at the position where the victim died.
+     *
+     * <p>The {@code cut} fields carry the killing plane: {@code cutX..Z} the
+     * point on the victim's body where the slash crossed, {@code cutNX..NZ}
+     * the plane normal (attacker's horizontal look direction, so a left-to
+     * right swipe cuts the body into top/bottom halves and an overhead chop
+     * into left/right). The bisect death VFX slices the victim's model along
+     * this plane; clients that only know the old wire format (or the legacy
+     * {@link #KillVfx(int, int, double, double, double)} constructor) fall
+     * back to the plain kill burst.
      */
-    public record KillVfx(int victimId, int attackerId, double x, double y, double z) implements CustomPacketPayload {
+    public record KillVfx(int victimId, int attackerId, double x, double y, double z,
+            double cutX, double cutY, double cutZ,
+            double cutNX, double cutNY, double cutNZ) implements CustomPacketPayload {
+
+        /** Legacy shape: no cut plane, the victim is not bisected. */
+        public KillVfx(int victimId, int attackerId, double x, double y, double z) {
+            this(victimId, attackerId, x, y, z, 0, 0, 0, 0, 1, 0);
+        }
 
         public static final CustomPacketPayload.Type<KillVfx> TYPE =
                 new CustomPacketPayload.Type<>(
@@ -303,9 +319,17 @@ public final class SwordArcsNet {
                             buf.writeDouble(value.x);
                             buf.writeDouble(value.y);
                             buf.writeDouble(value.z);
+                            buf.writeFloat((float) value.cutX);
+                            buf.writeFloat((float) value.cutY);
+                            buf.writeFloat((float) value.cutZ);
+                            buf.writeFloat((float) value.cutNX);
+                            buf.writeFloat((float) value.cutNY);
+                            buf.writeFloat((float) value.cutNZ);
                         },
                         buf -> new KillVfx(buf.readVarInt(), buf.readVarInt(),
-                                buf.readDouble(), buf.readDouble(), buf.readDouble()));
+                                buf.readDouble(), buf.readDouble(), buf.readDouble(),
+                                buf.readFloat(), buf.readFloat(), buf.readFloat(),
+                                buf.readFloat(), buf.readFloat(), buf.readFloat()));
 
         @Override
         public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {

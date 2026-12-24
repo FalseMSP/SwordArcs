@@ -6,7 +6,8 @@
 		"ClientAttackTickerResetHoldMixin",
 		"MouseDragMixin",
 		"ParryStrokeAttackGuardMixin",
-		"PlayerSwingMixin"
+		"PlayerSwingMixin",
+		"BisectCorpseSuppressMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1
